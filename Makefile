@@ -13,16 +13,22 @@ BBSUPPORT = $(shell d="$(HOME)/Dropbox/Application Support/BBEdit"; \
 	[ -d "$$d" ] || d="$(HOME)/Library/Application Support/BBEdit"; echo "$$d")
 BBMODULES = $(BBSUPPORT)/Language Modules
 BBSCRIPTS = $(BBSUPPORT)/Packages/ProB.bbpackage/Contents/Scripts
+BBSERVERS = $(BBSUPPORT)/Packages/ProB.bbpackage/Contents/Language Servers
+# the jar is large and therefore not kept in the (possibly synchronised) BBEdit folder
+SERVERDIR = $(HOME)/Library/Application Support/b-language-server
+JAR = ../../../JAVAPROB/b_language_server/build/libs/b-language-server-all.jar
 BACKUP := backup/$(shell date +%Y%m%d-%H%M%S)
 
-.PHONY: install diff copy
+.PHONY: install install-server diff copy
 
 # Install the scripts as a BBEdit package and all language modules that differ from the installed ones.
 # Replaced modules are kept in backup/. Relaunch BBEdit afterwards.
 install:
 	plutil -lint -s $(MODULES)
 	bash -n scripts/prob_check.sh
-	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)"
+	bash -n scripts/b-language-server
+	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)" "$(BBSERVERS)"
+	cp -p scripts/b-language-server "$(BBSERVERS)/"
 	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/Check with ProB.sh"
 	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh"
 	chmod +x "$(BBSCRIPTS)/Check with ProB.sh" "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh"
@@ -33,6 +39,12 @@ install:
 		echo "installing $$f"; \
 		cp "$$f" "$$t" || exit 1; \
 	done
+
+# install the jar of the B language server on this computer: make install-server JAR=path/to/b-language-server-all.jar
+install-server:
+	mkdir -p "$(SERVERDIR)"
+	cp "$(JAR)" "$(SERVERDIR)/b-language-server-all.jar.new"
+	mv -f "$(SERVERDIR)/b-language-server-all.jar.new" "$(SERVERDIR)/b-language-server-all.jar"
 
 diff:
 	@echo "Diffing files from Dropbox"

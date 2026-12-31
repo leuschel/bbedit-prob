@@ -1,0 +1,20 @@
+#!/bin/bash
+# Start the B language server for BBEdit, which runs this script with the argument --stdio.
+# "make install-server JAR=..." puts the jar in the folder below.
+JAR="${B_LANGUAGE_SERVER_JAR:-$HOME/Library/Application Support/b-language-server/b-language-server-all.jar}"
+
+if [ ! -f "$JAR" ]; then
+    echo "b-language-server: $JAR not found, see the README of bbedit-prob" >&2
+    exit 1
+fi
+# the server needs Java 17 or newer; BBEdit may not know the PATH of the shell
+JAVA_DIR=$(/usr/libexec/java_home -v 17+ 2>/dev/null)
+if [ -n "$JAVA_DIR" ]; then JAVA="$JAVA_DIR/bin/java"; else JAVA=java; fi
+
+# for debugging: if there is a folder called "record" next to the jar, keep a copy of everything BBEdit sends
+RECORD="$(dirname "$JAR")/record"
+if [ -d "$RECORD" ]; then
+    NAME="$RECORD/$(date +%Y%m%d-%H%M%S)-$$"
+    exec "$JAVA" -jar "$JAR" "$@" < <(exec tee "$NAME.in") 2> "$NAME.log"
+fi
+exec "$JAVA" -jar "$JAR" "$@"

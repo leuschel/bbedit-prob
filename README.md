@@ -30,6 +30,22 @@ You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
 Only modules that differ from the installed ones are replaced; the old versions are kept in `backup/`.
 Relaunch BBEdit afterwards.
 
+### Language server
+
+With the [B language server](https://github.com/hhu-stups/b-language-server), BBEdit shows errors, warnings and
+undischarged well-definedness proof obligations whenever you open or save a machine, and completes identifiers,
+keywords and LaTeX commands (`\in` to `∈`). It needs Java 17 or newer and brings its own version of ProB.
+
+1. Build a version of the server which supports `--stdio` (December 2026 or newer) with `./gradlew shadowJar`
+2. `make install-server JAR=path/to/b-language-server-all.jar` (on each computer)
+3. `make install` and relaunch BBEdit
+
+The result is the coloured dot with the number of problems next to the function popup in the navigation bar (green: no
+problems); click on it to see them. Problems in included machines are shown in those files.
+
+Without the server everything else still works. If there are problems, look at the log file
+`LanguageServerProtocol-...` in the folder shown by BBEdit > Folders > Logs.
+
 ## Installing only the language modules
 The files equires BBEdit 8.0 or higher. To install, copy the corresponding file(s) ending with <tt>.plist</tt> to:
 

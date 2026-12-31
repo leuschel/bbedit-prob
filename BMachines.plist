@@ -516,6 +516,19 @@
 	 <key>BBLMScansFunctions</key>
 	 <true/>
 	 
+	 <!-- start script in ProB.bbpackage, see README -->
+	 <key>BBLMLanguageServerInfo</key>
+	 <dict>
+		 <key>ServerCommand</key>
+		 <string>b-language-server</string>
+		 <key>ServerArguments</key>
+		 <array>
+			 <string>--stdio</string>
+		 </array>
+		 <key>ServerLanguageID</key>
+		 <string>classicalb</string>
+	 </dict>
+
 	 <key>BBLMSuffixMap</key>
 	 <array>
 		 <dict>
