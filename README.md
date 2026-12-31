@@ -36,7 +36,8 @@ With the [B language server](https://github.com/hhu-stups/b-language-server), BB
 undischarged well-definedness proof obligations whenever you open or save a machine, and completes identifiers,
 keywords and LaTeX commands (`\in` to `∈`). It needs Java 17 or newer and brings its own version of ProB.
 
-1. Build a version of the server which supports `--stdio` (December 2026 or newer) with `./gradlew shadowJar`
+1. Build the server with `./gradlew shadowJar`; commit `cd58015` (31 December 2026) or newer is required, as older
+   versions do not work reliably with BBEdit
 2. `make install-server JAR=path/to/b-language-server-all.jar` (on each computer)
 3. `make install` and relaunch BBEdit
 
