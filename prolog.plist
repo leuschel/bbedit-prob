@@ -614,6 +614,48 @@
 	<true/>
 	<key>Language Features</key>
 	<dict>
+		<!-- used for the function menu: predicates and grammar rules -->
+		<key>Comment Pattern</key>
+		<string>(?x:
+			(?&gt; /\* (?s: .*? ) (?: \*/ | \z ) ) |
+			(?&gt; % .* $ )
+		 )</string>
+		<key>String Pattern</key>
+		<string>(?x:
+			(?&gt; (?&lt;! \w ) 0' (?: \\ (?: x [0-9A-Fa-f]++ \\ | [0-7]++ \\ | . ) | '' | [^\r\n] ) ) |
+			(?&gt; " (?: [^"\\\r\n] | "" | \\ (?: x [0-9A-Fa-f]++ \\ | [0-7]++ \\ | (?s: . ) ) )*+ (?: " | $ ) ) |
+			(?&gt; ' (?: [^'\\\r\n] | '' | \\ (?: x [0-9A-Fa-f]++ \\ | [0-7]++ \\ | (?s: . ) ) )*+ (?: ' | $ ) )
+		 )</string>
+		<key>Function Pattern</key>
+		<string>(?x:
+			(?P&lt;function&gt;
+				^ (?: [a-z]\w* : )?
+				(?P&lt;function_name&gt; [a-z]\w*+ | ' (?: [^'\\\r\n] | '' | \\ . )++ ' )
+				(?= \( | \s*+ (?: :- | --&gt; ) | \. (?: \s | % | \z ) )
+				(?P&lt;clause_rest&gt;
+					(?&gt;
+						[^.%/'"0]++ |
+						(?P&gt;comment) |
+						(?P&gt;string) |
+						\. (?! \s | % | \z ) |
+						(?&lt;= [-+*\\^&lt;&gt;=~:?@#&amp;$.] ) \. |
+						[/0'"]
+					)*+
+					\. (?= \s | % | \z )
+				)
+				(?&gt;
+					(?&gt; \s++ | (?P&gt;comment) )*+
+					(?: [a-z]\w* : )? (?P=function_name) (?! \w )
+					(?P&gt;clause_rest)
+				)*+
+			)
+		 )</string>
+		<key>Skip Pattern</key>
+		<string>(?x:
+			(?&gt; (?P&gt;comment) | (?P&gt;string) ) |
+			(?&gt; ^ :- (?&gt; [^.%/'"0]++ | (?P&gt;comment) | (?P&gt;string) | \. (?! \s | % | \z ) | (?&lt;= [-+*\\^&lt;&gt;=~:?@#&amp;$.] ) \. | [/0'"] )*+ \. (?= \s | % | \z ) )
+		 )</string>
+
 		<key>Identifier and Keyword Character Class</key>
 		<string>A-Za-z0-9_</string>
 		

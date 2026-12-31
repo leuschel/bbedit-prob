@@ -23,6 +23,28 @@ The scripts need [probcli](https://prob.hhu.de/download/) 1.16.2 (older versions
 They look for `probcli` in your PATH, in the Homebrew folders and in `/Applications/ProB.app`.
 You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
 
+## Features for Prolog
+
+* Syntax colouring and completion of keywords and built-in predicates
+* Predicates and grammar rules in the function menu. Clauses have to start at the beginning of a line; consecutive
+  clauses of a predicate give one entry
+* Script **Check with SICStus**: list syntax errors, warnings (singleton variables, clauses that are not together, ...),
+  failing directives, and calls and exports of undefined predicates
+
+The script saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
+uses are executed**. It stops after 60 seconds. Warnings in other files are not shown, errors are.
+A file without module declaration that is included by another file of the same folder is checked as part of that file.
+Undefined predicates are found with `spxref`; clauses that load a file with `use_module/1` at runtime are not checked.
+Search paths such as `probsrc(...)` have to be defined before a file is loaded. The script therefore first loads the
+first `.sicstus_check.pl`, `pathes.pl` or `src/pathes.pl` that it finds in the folder of the file or in a folder above it.
+ProB comes with `src/pathes.pl`; for other projects, put your `user:file_search_path/2` clauses in `.sicstus_check.pl`.
+
+SICStus is taken from the PATH of your login shell, otherwise the newest `/usr/local/sicstus4.*` is used.
+In the Terminal: `scripts/sicstus_check.sh FILE.pl`; there you can also set `SICSTUS` and `SICSTUS_CHECK_TIMEOUT`.
+
+BBEdit treats `.pl` files as Perl by default. To use the Prolog module for them, choose Prolog for the suffix `pl` in
+the Languages settings of BBEdit.
+
 ## Installing with make
 
 `make install` installs the language modules and the scripts (as `ProB.bbpackage`) in the support folder of BBEdit:
