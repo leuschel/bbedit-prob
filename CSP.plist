@@ -21,6 +21,8 @@
 	<true/>
 	<key>BBLMIsCaseSensitive</key>
 	<true/>
+	<key>BBLMSupportsTextCompletion</key>
+	<true/>
 	<key>BBLMKeywordList</key>
 	<array>
 		<string>MAIN</string>

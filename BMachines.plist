@@ -497,9 +497,16 @@
 		 <string>FILES</string>
 		 <string>FULL_DIRECTORIES</string>
 		 <string>FULL_FILES</string>
-		 <string>MAXIMIZE_EXPR></string>
-		 <string>MINIMIZE_EXPR></string>
+		 <string>MAXIMIZE_EXPR</string>
+		 <string>MINIMIZE_EXPR</string>
 		 <string>PROB_REQUIRED_VERSION</string>
+		 <string>`alignment-baseline`</string>
+		 <string>`font-size`</string>
+		 <string>`font-style`</string>
+		 <string>`stroke-dasharray`</string>
+		 <string>`stroke-opacity`</string>
+		 <string>`stroke-width`</string>
+		 <string>`text-anchor`</string>
 	 </array>
 	 
 	 <key>BBLMLanguageCode</key>
@@ -535,6 +542,18 @@
 			 <key>BBLMIsSourceKind</key>    
 			 <true/>          
 		 </dict>
+		 <dict>
+			 <key>BBLMLanguageSuffix</key>    
+			 <string>.sys</string>
+			 <key>BBLMIsSourceKind</key>    
+			 <true/>          
+		 </dict>
+		 <dict>
+			 <key>BBLMLanguageSuffix</key>    
+			 <string>.rmch</string>
+			 <key>BBLMIsSourceKind</key>    
+			 <true/>          
+		 </dict>
 	 </array>
  
 	<key>BBLMCommentPrefixDefault</key>
@@ -560,7 +579,7 @@
 		 <key>End-of-line Ends Strings 1</key>
 		 <true/>
 		 <key>End-of-line Ends Strings 2</key>
-		 <true/>
+		 <false/>
 		 <key>Escape Char in Strings 1</key>
 		 <string>\</string>
 		 <key>Escape Char in Strings 2</key>
@@ -581,6 +600,42 @@
 		 <string>}</string>
 		 <key>Prefix for Functions</key>
 		 <string></string>
+
+		 <key>Comment Pattern</key>
+		 <string><![CDATA[(?x:
+			(?> /\* (?s: .*? ) (?: \*/ | \z ) ) |
+			(?> // .* $ )
+		 )]]></string>
+		 <key>String Pattern</key>
+		 <string><![CDATA[(?x:
+			(?> ''' (?s: .*? ) (?: ''' | \z ) ) |
+			(?> " (?: \\. | [^"\\\r\n] )* (?: " | $ ) )
+		 )]]></string>
+		 <key>Skip Pattern</key>
+		 <string><![CDATA[(?x:
+			(?> (?P>comment) | (?P>string) )
+		 )]]></string>
+		 <!-- Operations (name = PRE ..., res <-- name(args) = ...) and RULE, COMPUTATION, FUNCTION of rules machines.
+		      An operation is recognised by the substitution after "=", to exclude predicates like x = 1. -->
+		 <key>Function Pattern</key>
+		 <string><![CDATA[(?x:
+			(?P<function>
+				^ [ \t]*
+				(?: (?: (?: LOCAL_ )? OPERATIONS | EVENTS ) [ \t]+ | ; [ \t]* )?
+				(?P<rule> (?: RULE | COMPUTATION | FUNCTION ) \s+ )?
+				(?: [^\W\d][\w, \t]* <-- \s* )?
+				(?P<function_name> [^\W\d][\w.]* )
+				(?(<rule>) |
+					\s* (?: \( [^()]* \) \s* )?
+					= (?! = ) \s*
+					(?: /\* (?s: .*? ) \*/ \s* | // .* \s+ )*
+					(?:
+						(?: PRE | BEGIN | SELECT | ANY | CHOICE | VAR | WHILE | ASSERT | IF | CASE | LET | skip ) \b |
+						[^\W\d][\w.]* (?: \( [^()]* \) | '\w+ )* \s* (?: , [\w, \t]+ )? (?: := | :: | <-- )
+					)
+				)
+			)
+		 )]]></string>
 		 <key>Prefix for Procedures</key>
 		 <string></string>
 		 <key>Terminator for Prototypes 1</key>
