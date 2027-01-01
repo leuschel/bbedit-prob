@@ -14,6 +14,9 @@ The files were built from the BBEedit Template.
 * Operations in the function menu, as well as `RULE`, `COMPUTATION` and `FUNCTION` in rules machines
 * Script **Check with ProB**: parse, type check and run ProB's static checks
 * Script **Check Well-Definedness with ProB**: list the proof obligations that ProB cannot discharge
+* Script **Model Check with ProB**: search for invariant violations, deadlocks and other errors, and list the steps that
+  lead to the error
+* Script **Evaluate Selection with ProB**: show the value of the selected expression or predicate in the initial state
 * Script **Show Diagrams with ProB**: show the machine hierarchy, the calls between operations, the variables read and
   written by operations and the dependencies between definitions in a preview window
 * Script **Show Enabling Diagram with ProB**: show which operations can enable or disable which other operations. This
@@ -30,6 +33,19 @@ click on a problem to go to its position. The machine is not animated and its op
 The scripts are in the submenu ProB of the Scripts menu. BBEdit cannot hide scripts depending on the language of the
 document, but they show a message if the document is a Prolog program.
 In BBEdit you can assign keyboard shortcuts to the scripts in the Menus & Shortcuts settings.
+
+**Model Check with ProB** executes the operations of the machine and stops after 60 seconds (`MC_TIMEOUT` in the Terminal). If
+there is an error, the first lines of the results are its causes, e.g., the violated part of the invariant, followed by the
+steps of the trace (at most the last 50) with the new values of the variables; click on a step to go to the operation. If a
+machine has a definition `GOAL`, the search also stops when it is satisfied. Without an error, the number of states is shown, and
+whether these are all states. Deadlocks are not reported for rules machines and for machines without operations.
+In the Terminal: `scripts/prob_modelcheck.sh FILE.mch`
+
+**Evaluate Selection with ProB** loads the machine and computes its first initial state, so sets, constants, variables and
+definitions of the machine can be used. For a predicate with other identifiers, ProB looks for values that satisfy it, e.g.,
+`zz:1..3 & zz>xx`. An operator before or after the selection, such as `&`, is ignored. If nothing is selected, BBEdit asks for
+an expression; the identifier at the insertion point is suggested. It stops after 30 seconds (`EVAL_TIMEOUT`).
+In the Terminal: `scripts/prob_eval.sh FILE.mch EXPRESSION`
 
 The diagrams (but not VisB) also need [Graphviz](https://graphviz.org) (`brew install graphviz`). Creating a diagram is
 stopped after 20 seconds, the enabling diagram after 2 minutes. The state space and VisB scripts execute the
@@ -56,6 +72,7 @@ Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `s
 * Script **Check with SICStus**: list syntax errors, warnings (singleton variables, clauses that are not together, ...),
   failing directives, and calls and exports of undefined predicates
 * Script **Run Prolog Tests**: run the PlUnit tests of the document and list those that fail
+* Script **Add Import**: import the predicate at the insertion point with `use_module`
 * Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
 * Text > **Reformat Document** and **Reformat Selection**: indent the clauses
 * Go > **Named Symbol**: list the predicates and grammar rules of the document with their arity
@@ -63,9 +80,10 @@ Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `s
 * **Find References to Selected Symbol**: list the calls and declarations of a predicate in all files of the project
 * Completion of predicates with their arguments, and of the variables of the clause
 * While you edit, brackets, quotes and comments that are not closed, clauses without a full stop and variables that occur
-  only once in a clause (singleton variables) are marked
+  only once in a clause (singleton variables) are marked, as are calls of predicates that are neither defined nor imported, and
+  imported predicates that are not used
 
-The three scripts are in the submenu Prolog of the Scripts menu.
+The four scripts are in the submenu Prolog of the Scripts menu.
 
 The check saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
 uses are executed**. It stops after 60 seconds. Warnings in other files are not shown, errors are.
@@ -84,6 +102,12 @@ no tests, they are taken from a file with a similar name in the same folder: for
 directives in a file `.prolog_tests.pl` in the folder of the document or a folder above it. For the sources of ProB,
 `startup_prob` is called, and `prob_cli` is loaded if the test file mentions it, which takes some seconds.
 In the Terminal: `scripts/sicstus_check.sh FILE.pl tests`; there you can also set `SICSTUS_TEST_TIMEOUT`.
+
+**Add Import** looks for the modules of the project and the SICStus libraries that export the predicate; if there are several,
+BBEdit shows a list. The predicate is added to the `use_module` directive of the module, or a new directive is written
+after the other ones at the beginning of the file. The module is written as in the other files of the folder or project, e.g.,
+`probsrc(tools)`. Directives between `:- if` and `:- endif` are not changed. The document is not saved.
+In the Terminal: `scripts/prolog_add_import.pl FILE.pl NAME/ARITY [MODULE]` prints the changed file.
 
 **Update Prolog Tags** finds the predicates, grammar rules and dynamic declarations of all Prolog files in the git
 repository of the front document (or in its folder, if it is not in a repository) and writes them to the file `tags` at
@@ -104,6 +128,11 @@ full stops only the first problem of a file is shown, and a green dot does not m
 **Check with SICStus** to find them. As in SICStus, a line break in quotes needs a `\` before it, and variables starting with
 `_` are not reported as singletons; the directives `:- set_prolog_flag(single_var_warnings, off)` and
 `:- style_check(-singleton)` are respected. Files with more than 5 million characters are not checked.
+
+Calls of undefined predicates and unused imports are only marked in modules. Calls are not marked if the file loads something that
+cannot be found (e.g., a library if SICStus is not installed) or loads files at runtime, and not between `:- if` and
+`:- endif`; predicates that occur as `Name/Arity` in the file are taken as defined. An import is taken as used if its name
+occurs anywhere else, except in calls with another number of arguments.
 
 **Find References to Selected Symbol** searches the Prolog files of the git repository of the document (or of the folder with
 the file `tags`, or else of the folder of the document) for the predicate with this name and number of arguments. This takes a few

@@ -262,11 +262,13 @@ sub singletons {
     return sort { $a->{line} <=> $b->{line} || $a->{start} <=> $b->{start} } @result;
 }
 
-# The first bracket, quote or clause that is not closed, and the singleton variables
+# The first bracket, quote or clause that is not closed, the singleton variables, and undefined calls and unused imports.
+# Calls and imports are only checked if everything is closed.
 sub problems {
-    my ($lines) = @_;
+    my ($lines, $file) = @_;
     my ($clauses, $problem) = clauses($lines);
-    return (ref $problem ? $problem : (), singletons($lines, $clauses));
+    return (ref $problem ? $problem : (), singletons($lines, $clauses),
+            $problem || !defined $file || $file !~ m{^/} ? () : import_problems($lines, $file));
 }
 
 # The predicates: consecutive clauses give one entry, as do further clauses at another place.
@@ -402,19 +404,26 @@ sub read_lines {
     return lines($text);
 }
 
-# The manual of the newest SICStus Prolog on this computer (or of the one given by SICSTUS), which comes as info files:
+# The folder lib/sicstus-... of the newest SICStus Prolog on this computer (or of the one given by SICSTUS)
+sub sicstus_folder {
+    my @folders;
+    (my $root = $ENV{SICSTUS} || '') =~ s{/bin/+[^/]*$}{};
+    @folders = glob "\Q$root\E/lib/sicstus-*" if $root ne '';
+    @folders = glob '/usr/local/sicstus4.*/lib/sicstus-*' if !@folders;
+    my $version = sub { $_[0] =~ m{/sicstus-(\d+)\.(\d+)\.(\d+)(beta)?} ? sprintf('%03d%03d%03d%d', $1, $2, $3, $4 ? 0 : 1) : '' };
+    my ($folder) = sort { $version->($b) cmp $version->($a) } grep { -d "$_/library" } @folders;
+    return $folder;
+}
+
+# The manual that comes with SICStus Prolog as info files:
 # a hash from Name/Arity to a list of { text, library }; library is undef for built-in predicates
 my $manual;
 sub manual {
     return $manual if $manual;
     $manual = {};
-    my @folders;
-    (my $root = $ENV{SICSTUS} || '') =~ s{/bin/+[^/]*$}{};
-    @folders = glob "\Q$root\E/lib/sicstus-*/doc/info" if $root ne '';
-    @folders = glob '/usr/local/sicstus4.*/lib/sicstus-*/doc/info' if !@folders;
-    my $version = sub { $_[0] =~ m{/sicstus-(\d+)\.(\d+)\.(\d+)(beta)?} ? sprintf('%03d%03d%03d%d', $1, $2, $3, $4 ? 0 : 1) : '' };
-    my ($folder) = sort { $version->($b) cmp $version->($a) } @folders or return $manual;
-    my $text = join '', map { join "\n", @{ read_lines($_) || [] }, '' } glob "\Q$folder\E/sicstus.info-*";
+    my $folder = sicstus_folder();
+    return $manual if !defined $folder;
+    my $text = join '', map { join "\n", @{ read_lines($_) || [] }, '' } glob "\Q$folder\E/doc/info/sicstus.info-*";
     my %library;    # the library that a chapter or one of its sections belongs to
     for my $node (split /\x1f\n/, $text) {
         my ($name, $title, $body) = $node =~ /^File: [^\n]*?Node: ([^,\n]*)[^\n]*\n\n(.*?)\n[-=~*.]{4,}\n\s*(.*)$/s or next;
@@ -637,9 +646,9 @@ sub occurrences {
         my ($frame) = @_;
         my $goal = $frame->{goals} ? $frame->{goals}{ $frame->{n} } : undef;
         if (defined $goal) {
-            $goal = $frame->{arity} - $1 if $goal =~ /^n-(\d)$/;
+            $goal = $frame->{arity} - $1 + ($frame->{grammar} ? 2 : 0) if $goal =~ /^n-(\d)$/;
             $goal = $goal eq '^' ? 0 : $goal eq '//' ? 2 : $goal;
-            $goal += 2 if $frame->{grammar} && $frame->{name} eq 'call';
+            $goal = undef if $goal < 0;    # e.g., the directive include(File)
         }
         $frame->{goal} = $goal;
         $frame->{dcg} = $frame->{goals} && ($frame->{goals}{ $frame->{n} } || '') eq '//';
@@ -671,8 +680,9 @@ sub occurrences {
             my $n = 0;
             my $known = !defined $wanted || $name eq $wanted;
             $n = count_arguments($text, $end) if $open && ($goals || ($start && ($known || $meta->{"\0$name"})));
+            undef $goals if $goals && $n == 2 && $name =~ /^(?:min_member|max_member|samsort)$/;
             $goals = $meta->{"$name/$n"} if $start && $open && $meta->{"$name/$n"};
-            push @result, [$position, $end - $position, $name, $n + $top->{goal}, $clause eq 'head' ? 'definition' : 'call', $module, $open, $top->{dcg}]
+            push @result, [$position, $end - $position, $name, $n + $top->{goal}, $clause eq 'head' ? 'definition' : 'call', $module, $open, $top->{dcg}, $top->{name}]
                 if $start && $known;
             pos($$text) = $end;
             if ($open) {
@@ -685,11 +695,12 @@ sub occurrences {
         }
         elsif ($$text =~ /\G([(\[{])/gc) {
             my $goal = !$start || $1 eq '[' ? undef : $1 eq '{' ? ($top->{dcg} ? 0 : undef) : $top->{goal};
-            push @stack, { goal => $goal, dcg => $1 eq '(' && $top->{dcg} };
+            push @stack, { goal => $goal, dcg => $1 eq '(' && $top->{dcg}, first => scalar @result };
             $start = defined $goal;
         }
         elsif ($$text =~ /\G[)\]}]/gc) {
             pop @stack if @stack > 1;
+            splice @result, $top->{first} if defined $top->{first} && $top->{first} < @result && operand($text);    # (p,q) = X
             data($text, \@result) if defined $top->{call} && $top->{call} == $#result;
             $result[$top->{call}] = undef if defined $top->{call} && $top->{call} < $#result && operand($text);
             $start = 0;
@@ -847,6 +858,356 @@ sub references {
             my ($from, $to) = map { length $decoded->(substr $bytes->[$line], 0, $_) } $start - $before, $start - $before + $length;
             push @result, { file => $path, lines => $lines, line => $line, start => $from, end => $to, kind => $kind };
         }
+    }
+    return @result;
+}
+
+# Built-in predicates of SICStus Prolog 4.9 (predicate_property(_,built_in)), and directives for the compiler
+my %BUILT_IN = map { $_ => 1 } qw(
+    abolish/1 abolish/2 abort/0 absolute_file_name/2 absolute_file_name/3 acyclic_term/1 add_breakpoint/2 append/3 arg/3
+    ask_query/4 assert/1 assert/2 asserta/1 asserta/2 assertz/1 assertz/2 at_end_of_line/0 at_end_of_line/1
+    at_end_of_stream/0 at_end_of_stream/1 atom/1 atom_chars/2 atom_codes/2 atom_concat/3 atom_length/2 atomic/1 bagof/3
+    bb_delete/2 bb_get/2 bb_put/2 bb_update/3 block/1 break/0 byte_count/2 call/1 call_cleanup/2 call_residue_vars/2
+    callable/1 catch/3 char_code/2 char_conversion/2 character_count/2 clause/2 clause/3 close/1 close/2 compare/3 compile/1
+    compound/1 consult/1 copy_term/2 copy_term/3 coverage_data/1 create_mutable/2 current_atom/1 current_breakpoint/5
+    current_char_conversion/2 current_input/1 current_key/2 current_module/1 current_module/2 current_op/3 current_output/1
+    current_predicate/1 current_predicate/2 current_prolog_flag/2 current_stream/3 db_reference/1 debug/0 debugging/0 dif/2
+    disable_breakpoints/1 discontiguous/1 display/1 do/2 dynamic/1 enable_breakpoints/1 ensure_loaded/1 erase/1
+    execution_state/1 execution_state/2 expand_term/2 fail/0 false/0 findall/3 findall/4 float/1 flush_output/0
+    flush_output/1 format/2 format/3 freeze/2 frozen/2 functor/3 garbage_collect/0 garbage_collect_atoms/0 get_byte/1
+    get_byte/2 get_char/1 get_char/2 get_code/1 get_code/2 get_mutable/2 goal_source_info/3 ground/1 halt/0 halt/1 if/3
+    include/1 initialization/1 instance/2 integer/1 is/2 keysort/2 leash/1 length/2 line_count/2 line_position/2 listing/0
+    listing/1 load_files/1 load_files/2 load_foreign_resource/1 member/2 memberchk/2 meta_predicate/1 mode/1 module/2
+    module/3 multifile/1 mutable/1 name/2 nl/0 nl/1 nodebug/0 nonmember/2 nonvar/1 nospy/1 nospyall/0 notrace/0 nozip/0
+    number/1 number_chars/2 number_codes/2 numbervars/3 on_exception/3 once/1 op/3 open/3 open/4 open_null_stream/1
+    otherwise/0 peek_byte/1 peek_byte/2 peek_char/1 peek_char/2 peek_code/1 peek_code/2 phrase/2 phrase/3 portray_clause/1
+    portray_clause/2 predicate_property/2 print/1 print/2 print_coverage/0 print_coverage/1 print_message/2
+    print_message_lines/3 print_profile/0 print_profile/1 profile_data/1 profile_reset/0 prolog_flag/2 prolog_flag/3
+    prolog_load_context/2 prompt/2 public/1 put_byte/1 put_byte/2 put_char/1 put_char/2 put_code/1 put_code/2
+    raise_exception/1 read/1 read/2 read_line/1 read_line/2 read_term/2 read_term/3 reconsult/1 recorda/3 recorded/3
+    recordz/3 remove_breakpoints/1 repeat/0 restore/1 retract/1 retractall/1 save_files/2 save_modules/2 save_predicates/2
+    save_program/1 save_program/2 see/1 seeing/1 seek/4 seen/0 set_input/1 set_module/1 set_output/1 set_prolog_flag/2
+    set_stream_position/2 setof/3 simple/1 skip_byte/1 skip_byte/2 skip_char/1 skip_char/2 skip_code/1 skip_code/2
+    skip_line/0 skip_line/1 sort/2 source_file/1 source_file/2 spy/1 spy/2 statistics/0 statistics/2 stream_code/2
+    stream_position/2 stream_position_data/3 stream_property/2 sub_atom/5 subsumes_term/2 tell/1 telling/1 term_variables/2
+    throw/1 told/0 trace/0 trimcore/0 true/0 unify_with_occurs_check/2 unknown/2 unload_foreign_resource/1 update_mutable/2
+    use_module/1 use_module/2 use_module/3 var/1 volatile/1 when/2 write/1 write/2 write_canonical/1 write_canonical/2
+    write_term/2 write_term/3 writeq/1 writeq/2 zip/0
+    block/1 mode/1 attribute/1 if/1 elif/1 else/0 endif/0 reexport/1 reexport/2 style_check/1 assertz/1 halt/0 halt/1
+    chr_constraint/1 chr_type/1 chr_option/2 constraints/1 handler/1 rules/1 option/2 foreign/2 foreign/3 foreign_resource/2);
+
+sub built_in { return $BUILT_IN{ $_[0] } }
+
+# The text without comments, character codes such as 0'a and what is in double or back quotes, so that only names are in
+# single quotes. Positions do not change.
+sub mask {
+    my ($text) = @_;
+    $text =~ s{($COMMENT|$QUOTED)|($NUMBER)|($ATOM|$W+)}{ if (defined $1) { (my $s = $1) =~ s/[^\n]/ /g; $s } elsif (defined $2) { index($2, "'") < 0 ? $2 : '0' x length $2 } else { $3 } }ge;
+    return $text;
+}
+
+# The directives of a masked text that load files: a list of { kind, spec, items, start, end, item_end, close }.
+# items is undef if everything is imported, otherwise a list of [name, arity, start, end]; item_end is the end of the last item
+sub import_directives {
+    my ($masked) = @_;
+    my @result;
+    pos($$masked) = undef;
+    while ($$masked =~ /^([ \t]*:-\s*)((use_module|ensure_loaded|include|load_files|reexport|consult|compile)\s*\(|\[)((?:'[^'\n]*'|[^.']|\.(?!\s|\z))*)\./gm) {
+        my ($kind, $start, $end, $from, $rest) = (defined $3 ? $3 : 'consult', $-[0] + length $1, $+[0], $-[4], $4);
+        my $d = { kind => $kind, start => $start, end => $end };
+        # the first argument
+        my ($depth, $comma) = (0);
+        while ($rest =~ /('[^'\n]*')|([(\[{])|([)\]}])|(,)/g) {
+            if (defined $2) { $depth++ }
+            elsif (defined $3) { if (--$depth < 0) { $comma = $-[0] if !defined $comma; last } }
+            elsif (defined $4 && !$depth) { $comma = $-[0] if !defined $comma; last }
+        }
+        $comma = length $rest if !defined $comma;
+        ($d->{spec} = substr $rest, 0, $comma) =~ s/\s+//g;
+        my $list = substr $rest, $comma;
+        if ($list =~ /^\s*,/ && $kind ne 'consult') {
+            my $open = $kind ne 'load_files' ? ($list =~ /^\s*,\s*\[/ ? $+[0] : undef) : $list =~ /\bimports\s*\(\s*\[/ ? $+[0] : undef;
+            $open = undef if $kind eq 'use_module' && $d->{spec} =~ /^[A-Z_]/;
+            if (defined $open) {
+                $d->{items} = [];
+                my $offset = $from + $comma;
+                $d->{open} = $d->{item_end} = $offset + $open;
+                pos($list) = $open;
+                while ($list =~ /\G[\s,]*(?:('(?:[^'\\]|\\.)*'|[a-z]$W*|$SYMBOL+?|[()\[\]{};!,|]+)\s*(\/\/?)\s*(\d+)|(op\s*\([^)]*\)))/gc) {
+                    $d->{item_end} = $offset + $+[0];
+                    next if defined $4;
+                    my ($name, $arity, $a, $b) = ($1, $3 + ($2 eq '//' ? 2 : 0), $-[1], $+[3]);
+                    $name =~ s/^'(.*)'$/$1/s;
+                    push @{ $d->{items} }, [$name, $arity, $offset + $a, $offset + $b];
+                }
+                $d->{close} = $offset + pos $list if $list =~ /\G\s*(?=\])/gc;
+            }
+            elsif ($kind ne 'load_files') { $d->{unknown} = 1 }
+        }
+        push @result, $d;
+    }
+    return @result;
+}
+
+# The bytes of a file
+sub read_bytes {
+    my ($path) = @_;
+    open my $in, '<:raw', $path or return;
+    my $text = do { local $/; <$in> };
+    $text = '' if !defined $text;
+    $text =~ s/\r\n?/\n/g;
+    return $text;
+}
+
+# What a file exports: { module, names => { Name/Arity => 1 }, unknown }, or undef if it cannot be read
+my %exports;
+sub exports {
+    my ($path, $depth) = @_;
+    my $time = (stat $path)[9] or return;
+    return $exports{$path} if $exports{$path} && $exports{$path}{time} == $time;
+    my $text = read_bytes($path);
+    return if !defined $text;
+    my $result = { time => $time, names => {} };
+    my $start = 0;
+    my $directive = '';
+    # the module directive is usually the first one: only read on if there is another one before it
+    if ($text =~ /^\s*:-\s*module\s*\(/m) {
+        my $part = mask(substr $text, $-[0], 200_000);
+        if ($part =~ /^\s*:-\s*module\s*\(\s*('[^'\n]*'|[a-z]$W*)\s*,((?:'(?:[^'\\]|\\.)*'|[^.']|\.(?!\s|\z))*)\./) {
+            ($result->{module}, $directive) = ($1, $2);
+            $result->{module} =~ s/^'(.*)'$/$1/;
+        }
+    }
+    while ($directive =~ /('(?:[^'\\]|\\.)*'|[a-z]$W*|(?<!$SYMBOL)$SYMBOL+?|[,;!|])\s*(\/\/?)\s*(\d+)(?!\d)/g) {
+        my ($name, $slashes, $arity) = ($1, $2, $3);
+        $name =~ s/^'(.*)'$/$1/;
+        $result->{names}{"$name/" . ($arity + ($slashes eq '//' ? 2 : 0))} = 1;
+    }
+    $exports{$path} = $result;
+    if (($depth || 0) < 5 && $text =~ /^\s*:-\s*reexport\b/m) {
+        my $masked = mask($text);
+        for my $d (grep { $_->{kind} eq 'reexport' } import_directives(\$masked)) {
+            if ($d->{items}) { $result->{names}{"$_->[0]/$_->[1]"} = 1 for @{ $d->{items} }; next }
+            my @files = resolve($path, $d->{spec});
+            my @other = map { exports($_, ($depth || 0) + 1) } @files;
+            if (!@other) { $result->{unknown} = 1; next }
+            for (@other) { $result->{unknown} = 1 if $_->{unknown}; $result->{names}{$_} = 1 for keys %{ $_->{names} } }
+        }
+    }
+    return $result;
+}
+
+# The folder with the libraries of SICStus
+my $library_folder;
+sub library_folder {
+    return $library_folder if defined $library_folder;
+    my $folder = sicstus_folder();
+    return $library_folder = defined $folder ? "$folder/library" : '';
+}
+
+# The Prolog files of the project of a file; they are determined again after 30 seconds
+my %project_files;
+sub project_files {
+    my ($file) = @_;
+    my $root = project($file);
+    return if !defined $root;
+    my $known = $project_files{$root};
+    if (!$known || time - $known->{time} > 30) {
+        $known = { time => time, files => [prolog_files($root)] };
+        for (@{ $known->{files} }) { push @{ $known->{base}{$1} }, $_ if m{([^/]+)\.\w+$} }
+        $project_files{$root} = $known;
+    }
+    return $known;
+}
+
+# The files a specification such as probsrc(tools) or library(lists) can stand for
+sub resolve {
+    my ($file, $spec) = @_;
+    (my $folder = $file) =~ s{/[^/]*$}{};
+    $spec =~ s/^\[+|\]+$//g;
+    my ($alias, $path) = $spec =~ /^(?:([a-z]\w*)\()?'?([^'()]+)'?\)?$/ or return;
+    return if $path =~ /^[A-Z_]/;
+    $path =~ s/\.(?:pl|pro|plt|po)$//;
+    my $extension = $&;
+    my @endings = ('.pl', '.pro', '.plt', '');
+    unshift @endings, '.plt' if defined $extension && $extension eq '.plt';
+    if (!defined $alias || $alias eq 'library') {
+        my $start = defined $alias ? library_folder() : $path =~ m{^/} ? '' : $folder;
+        if (defined $alias ? $start ne '' : 1) {
+            my $prefix = $start eq '' ? $path : "$start/$path";
+            for (@endings) { return "$prefix$_" if -f "$prefix$_" }
+        }
+        return if !defined $alias;
+    }
+    my $known = project_files($file) or return;
+    (my $base = $path) =~ s{^.*/}{};
+    my @found = grep { m{/\Q$path\E\.\w+$} } @{ $known->{base}{$base} || [] };
+    return @found;
+}
+
+# The calls of predicates that are neither defined nor imported, and the imports that are not used, as problems.
+# Nothing is reported if it is not clear which predicates a file gets from others: the calls of undefined predicates are
+# only determined if all loaded files are found.
+sub import_problems {
+    my ($lines, $file) = @_;
+    my $text = join "\n", @$lines;
+    utf8::encode($text);
+    return if $text !~ /^\s*:-\s*module\s*\(/m;    # the other predicates are in the files that include this one
+    my $masked = mask($text);
+    return if $masked !~ /^\s*:-\s*module\s*\(/m;
+    my @imports = import_directives(\$masked);
+
+    # the files that are included
+    my ($complete, $all, @todo, %seen) = (1, 1, grep { $_->{kind} eq 'include' } @imports);
+    my @texts = (\$text);
+    my @masked = (\$masked);
+    my @loads = @imports;
+    while (my $d = shift @todo) {
+        my @files = resolve($file, $d->{spec});
+        return if @files != 1;
+        next if $seen{ $files[0] }++;
+        my $included = read_bytes($files[0]);
+        my $m = mask($included);
+        push @texts, \$included;
+        push @masked, \$m;
+        my @more = import_directives(\$m);
+        push @loads, @more;
+        push @todo, grep { $_->{kind} eq 'include' } @more;
+    }
+
+    # the predicates that are known: all pairs Name/Arity in the text are taken as declarations
+    my (%known, %meta, @used, %mentions, %calls);
+    meta_predicates($_, \%meta) for @texts;
+    $meta{"\0$_"} = 1 for map { m{^(.*)/\d+$}s ? $1 : () } keys %meta;
+    for my $t (@texts) { push @used, [$t, occurrences($t, undef, \%meta)] }
+    for my $u (@used) {
+        my ($t, @occurrences) = @$u;
+        for (@occurrences) {
+            my ($position, $length, $name, $arity, $kind, $module, undef, undef, $inside) = @$_;
+            $known{"$name/$arity"} = 1 if $kind eq 'definition' || (defined $inside && $inside =~ /^(?:assert[az]?|retract(?:all)?)$/);
+            $calls{$name}{$arity}++ if $kind ne 'declaration';
+        }
+    }
+    for my $m (@masked) {
+        $known{"$1/" . ($3 + ($2 eq '//' ? 2 : 0))} = 1 while $$m =~ /(?<!$W)([a-z]$W*)\s*(\/\/?)\s*(\d+)(?!$W)/g;
+        while ($$m =~ /($ATOM)(?:\s*\/\s*(\d+))?/g) { $known{ substr($1, 1, -1) . "/$2" } = 1 if defined $2 }
+        # predicates in C, attributes and constraint handling rules
+        while ($$m =~ /^\s*foreign\s*\(((?:[^.']|'[^']*'|\.(?!\s))*)/gm) {
+            my $foreign = $1;
+            $known{"$1/" . count_arguments(\$foreign, $+[1])} = 1 while $foreign =~ /([a-z]$W*)(?=\()/g;
+            $known{"$1/0"} = 1 if $foreign =~ /,\s*([a-z]$W*)\s*\)\s*$/;
+        }
+        if ($$m =~ /^\s*:-\s*attribute\b/m) { $known{$_} = 1 for qw(get_atts/2 put_atts/2) }
+        return if $$m =~ /^\s*:-\s*chr_constraint\b|^\s*:-\s*use_module\s*\(\s*library\s*\(\s*chr\s*\)/m;
+        # files that are loaded at runtime
+        $complete = 0 if $$m =~ /(?<!$W)(?:use_module|ensure_loaded|consult|compile|load_files|reconsult)\s*\(/ && do {
+            my ($n, $directives) = (0, 0);
+            $n++ while $$m =~ /(?<!$W)(?:use_module|ensure_loaded|consult|compile|load_files|reconsult)\s*\(/g;
+            $directives++ while $$m =~ /^\s*:-\s*(?:use_module|ensure_loaded|consult|compile|load_files|reconsult)\s*\(/gm;
+            $n > $directives;
+        };
+    }
+    for my $d (@loads) {
+        next if $d->{kind} eq 'include';
+        $complete = 0 if $d->{unknown};
+        next if $d->{items} || $d->{unknown} || !$complete;
+        my @files = resolve($file, $d->{spec});
+        $complete = 0 if !@files;
+        for (@files) {
+            my $e = exports($_);
+            # a file without module declaration defines its predicates here
+            if (!$e || $e->{unknown} || !defined $e->{module}) { $complete = 0; last }
+            $known{$_} = 1 for keys %{ $e->{names} };
+        }
+    }
+
+    my @found;
+    # imports that are not used: the name does not occur, or only as a call with another number of arguments
+    my %imported;
+    for my $m (@masked) {
+        my $rest = $$m;
+        for my $d (reverse import_directives(\$rest)) { my $n = $d->{end} - $d->{start}; substr($rest, $d->{start}, $n) = ' ' x $n }
+        while ($rest =~ /($ATOM)|((?<!$W)[a-z]$W*)/g) { $mentions{ defined $2 ? $2 : substr($1, 1, -1) }++ }
+    }
+    for my $d (@imports) {
+        next if !$d->{items} || $d->{kind} eq 'reexport';
+        for (@{ $d->{items} }) {
+            my ($name, $arity, $start, $end) = @$_;
+            next if $name !~ /^[a-z]\w*$/;
+            my $mentions = $mentions{$name} || 0;
+            my $calls = 0;
+            $calls += $_ for values %{ $calls{$name} || {} };
+            next if $mentions && ($calls{$name}{$arity} || $mentions > $calls);
+            push @found, [$start, $end - $start, "$name/$arity is imported but not used", 'unused'];
+        }
+    }
+    # calls of predicates that are not defined, but not in code that depends on a condition, e.g., for another Prolog system
+    if ($complete) {
+        my ($depth, $from, @conditional) = (0);
+        while ($masked =~ /^\s*:-\s*(?:(if)\s*\(|(endif)\b)/gm) {
+            if (defined $1) { $from = $-[0] if !$depth++ }
+            elsif ($depth && !--$depth) { push @conditional, [$from, $+[0]] }
+        }
+        my (undef, @occurrences) = @{ $used[0] };
+        my %reported;
+        for (@occurrences) {
+            my ($position, $length, $name, $arity, $kind, $module) = @$_;
+            shift @conditional while @conditional && $conditional[0][1] < $position;
+            next if @conditional && $conditional[0][0] < $position;
+            next if $kind ne 'call' || defined $module || $name !~ /^[a-z]\w*$/;
+            my $id = "$name/$arity";
+            next if $known{$id} || $BUILT_IN{$id} || $name eq 'call' || $reported{$id}++ > 20;
+            pos($text) = $position + $length;
+            next if $text =~ /\G\s+[\w'"(\[{]/;    # an operator
+            push @found, [$position, $length, $id, 'undefined'];
+        }
+    }
+    return if !@found;
+
+    # from bytes to lines and characters
+    my $bytes = [split /\n/, $text, -1];
+    my @result;
+    my ($line, $before) = (0, 0);
+    for (sort { $a->[0] <=> $b->[0] } @found) {
+        my ($start, $length, $message, $type) = @$_;
+        while ($before + length $bytes->[$line] < $start) { $before += 1 + length $bytes->[$line++] }
+        my ($from, $to) = map { my $s = substr $bytes->[$line], 0, $_; utf8::decode($s); length $s } $start - $before, $start - $before + $length;
+        if ($type eq 'undefined') {
+            my ($name) = $message =~ m{^(.*)/};
+            my @modules = map { $_->{spec} } grep { !$_->{project} } providers($file, $message, 1);
+            $message .= ' is neither defined nor imported' . (@modules ? " (it is in $modules[0])" : '');
+        }
+        push @result, { line => $line, start => $from, end => $to, message => $message, warning => 1, type => $type };
+    }
+    return @result;
+}
+
+# The modules that export a predicate given as Name/Arity: a list of { path, spec, project }, libraries first
+my $libraries;
+sub providers {
+    my ($file, $id, $only_libraries) = @_;
+    if (!$libraries) {
+        my $folder = library_folder();
+        $libraries = {};
+        for my $path ($folder eq '' ? () : sort glob "\Q$folder\E/*.pl") {
+            my $e = exports($path) or next;
+            my ($base) = $path =~ m{([^/]+)\.pl$};
+            next if !defined $e->{module} || $base =~ /^(?:INDEX|SU_messages)$/;
+            push @{ $libraries->{$_} }, { path => $path, spec => "library($base)" } for keys %{ $e->{names} };
+        }
+        # library(lists3) etc. are variants of library(lists)
+        for my $all (values %$libraries) {
+            my %specs = map { $_->{spec} => 1 } @$all;
+            @$all = grep { !($_->{spec} =~ /^(.*)3\)$/ && $specs{"$1)"}) } @$all;
+        }
+    }
+    my @result = @{ $libraries->{$id} || [] };
+    return @result if $only_libraries;
+    my $known = project_files($file) or return @result;
+    for my $path (@{ $known->{files} }) {
+        next if $path eq $file;
+        my $e = exports($path) or next;
+        push @result, { path => $path, project => 1 } if defined $e->{module} && $e->{names}{$id};
     }
     return @result;
 }
@@ -1034,7 +1395,7 @@ sub publish {
     if (defined $text && length $text < 5_000_000) {
         my $lines = lines($text);
         push @problems, { range => range($lines, @$_{qw(line start line end)}), severity => $_->{warning} ? 2 : 1,
-                          source => 'Prolog', message => $_->{message} } for problems($lines);
+                          source => 'Prolog', message => $_->{message} } for problems($lines, file_of($uri));
     }
     $send->({ method => 'textDocument/publishDiagnostics', params => { uri => $uri, diagnostics => \@problems } });
 }
@@ -1197,7 +1558,8 @@ unless (caller) {
         my $utf8 = utf8::decode($text);
         binmode STDOUT;
         if ($option eq 'check') {
-            my @problems = problems(lines($text));
+            require Cwd;
+            my @problems = problems(lines($text), Cwd::abs_path($ARGV[0]));
             printf "%s:%d:%d: %s: %s\n", $ARGV[0], $_->{line} + 1, $_->{start} + 1, $_->{warning} ? 'warning' : 'error', $_->{message} for @problems;
             exit 1 if grep { !$_->{warning} } @problems;
         }

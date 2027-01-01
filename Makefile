@@ -29,9 +29,12 @@ install:
 	bash -n scripts/sicstus_check.sh
 	bash -n scripts/prolog_tags.sh
 	bash -n scripts/prob_diagrams.sh
+	bash -n scripts/prob_modelcheck.sh
+	bash -n scripts/prob_eval.sh
 	bash -n scripts/b-language-server
 	perl -c scripts/prolog-indenter
 	perl -c scripts/b-unicode
+	perl -c scripts/prolog_add_import.pl
 	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)/ProB" "$(BBSCRIPTS)/Prolog" "$(BBSERVERS)"
 	cp -p scripts/b-language-server scripts/prolog-indenter "$(BBSERVERS)/"
 	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check with ProB.sh"
@@ -45,7 +48,10 @@ install:
 	sed 's/^MODE="[a-z]*"/MODE="check"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Check with SICStus.sh"
 	sed 's/^MODE="[a-z]*"/MODE="tests"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Run Prolog Tests.sh"
 	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Prolog/Update Prolog Tags.sh"
-	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/ProB/*.pl "$(BBSCRIPTS)"/Prolog/*.sh
+	cp scripts/prolog_add_import.pl "$(BBSCRIPTS)/Prolog/Add Import.pl"
+	cp scripts/prob_modelcheck.sh "$(BBSCRIPTS)/ProB/Model Check with ProB.sh"
+	cp scripts/prob_eval.sh "$(BBSCRIPTS)/ProB/Evaluate Selection with ProB.sh"
+	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/ProB/*.pl "$(BBSCRIPTS)"/Prolog/*.sh "$(BBSCRIPTS)"/Prolog/*.pl
 	# earlier versions put the scripts directly into the Scripts menu
 	cd "$(BBSCRIPTS)" && rm -f "Check with ProB.sh" "Check Well-Definedness with ProB.sh" "Show Diagrams with ProB.sh" \
 		"Show State Space with ProB.sh" "Show Enabling Diagram with ProB.sh" "Show VisB with ProB.sh" \
