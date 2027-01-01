@@ -115,7 +115,8 @@ keywords and LaTeX commands (`\in` to `∈`). Since commit `0ba5b08`, the server
   operator or keyword
 * the symbols of the document, for the list in Go > Named Symbol
 * **Reformat Document** and **Reformat Selection**: indent clauses, operations and blocks. Only the white space at the
-  beginning of lines is changed, and the alignment within an expression is kept (since commit `ca7a546`)
+  beginning of lines is changed, and the alignment within an expression is kept (since commit `ca7a546`). Since
+  commit `2108cbf`, white space at the end of lines is removed
 
 It needs Java 17 or newer and brings its own version of ProB.
 
