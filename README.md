@@ -14,10 +14,19 @@ The files were built from the BBEedit Template.
 * Operations in the function menu, as well as `RULE`, `COMPUTATION` and `FUNCTION` in rules machines
 * Script **Check with ProB**: parse, type check and run ProB's static checks
 * Script **Check Well-Definedness with ProB**: list the proof obligations that ProB cannot discharge
+* Script **Show Diagrams with ProB**: show the machine hierarchy, the calls between operations, the variables read and
+  written by operations, the dependencies between definitions and the enabling of operations in a preview window
+* Script **Show State Space with ProB**: show the first 50 states of the machine in a preview window
 
-The scripts save the document, call `probcli` and list the problems in a BBEdit results window;
+The check scripts save the document, call `probcli` and list the problems in a BBEdit results window;
 click on a problem to go to its position. The machine is not animated and its operations are not executed.
 In BBEdit you can assign keyboard shortcuts to the scripts in the Menus & Shortcuts settings.
+
+The diagrams also need [Graphviz](https://graphviz.org) (`brew install graphviz`). Creating a diagram is stopped after 20
+seconds. The state space script executes the initialisation and operations of the machine, and for rules machines
+(`.rmch`) the diagram script executes the initialisation. The diagrams do not change while you edit: run the script
+again. In the Terminal, `scripts/prob_diagrams.sh FILE.mch [structure|states]` prints the path of the HTML file; there
+you can also set `MAX_STATES` and `DIAGRAM_TIMEOUT`.
 
 The scripts need [probcli](https://prob.hhu.de/download/) 1.16.2 (older versions have not been tested) and Java.
 They look for `probcli` in your PATH, in the Homebrew folders and in `/Applications/ProB.app`.
@@ -72,6 +81,8 @@ keywords and LaTeX commands (`\in` to `∈`). Since commit `0ba5b08`, the server
 * **Show Symbol Help**: type (determined by ProB), declaration and comment of an identifier, or an explanation of an
   operator or keyword
 * the symbols of the document, for the list in Go > Named Symbol
+* **Reformat Document** and **Reformat Selection**: indent clauses, operations and blocks. Only the white space at the
+  beginning of lines is changed, and the alignment within an expression is kept (since commit `ca7a546`)
 
 It needs Java 17 or newer and brings its own version of ProB.
 
