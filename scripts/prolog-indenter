@@ -609,6 +609,7 @@ delete $META{when}{1};
 delete $META{on_exception}{1};
 @{ $META{on_exception} }{2, 3} = (0, 0);
 $META{findnsols} = { 3 => '^' };
+$META{phrase} = { 1 => '//' };
 
 # The arguments given by the directives meta_predicate of a text: Name/Arity => { argument => added arguments }
 sub meta_predicates {
@@ -972,7 +973,10 @@ sub exports {
     my $directive = '';
     # the module directive is usually the first one: only read on if there is another one before it
     if ($text =~ /^\s*:-\s*module\s*\(/m) {
-        my $part = mask(substr $text, $-[0], 200_000);
+        my $from = $-[0];
+        # it may be an example in a comment
+        $from = 0 if rindex($text, '/*', $from) > rindex($text, '*/', $from);
+        my $part = mask(substr $text, $from, 200_000);
         if ($part =~ /^\s*:-\s*module\s*\(\s*('[^'\n]*'|[a-z]$W*)\s*,((?:'(?:[^'\\]|\\.)*'|[^.']|\.(?!\s|\z))*)\./) {
             ($result->{module}, $directive) = ($1, $2);
             $result->{module} =~ s/^'(.*)'$/$1/;

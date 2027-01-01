@@ -35,6 +35,7 @@ install:
 	perl -c scripts/prolog-indenter
 	perl -c scripts/b-unicode
 	perl -c scripts/prolog_add_import.pl
+	perl -c scripts/prolog_dead_code.pl
 	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)/ProB" "$(BBSCRIPTS)/Prolog" "$(BBSERVERS)"
 	cp -p scripts/b-language-server scripts/prolog-indenter "$(BBSERVERS)/"
 	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check with ProB.sh"
@@ -49,6 +50,7 @@ install:
 	sed 's/^MODE="[a-z]*"/MODE="tests"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Run Prolog Tests.sh"
 	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Prolog/Update Prolog Tags.sh"
 	cp scripts/prolog_add_import.pl "$(BBSCRIPTS)/Prolog/Add Import.pl"
+	cp scripts/prolog_dead_code.pl "$(BBSCRIPTS)/Prolog/Find Dead Code.pl"
 	cp scripts/prob_modelcheck.sh "$(BBSCRIPTS)/ProB/Model Check with ProB.sh"
 	cp scripts/prob_eval.sh "$(BBSCRIPTS)/ProB/Evaluate Selection with ProB.sh"
 	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/ProB/*.pl "$(BBSCRIPTS)"/Prolog/*.sh "$(BBSCRIPTS)"/Prolog/*.pl

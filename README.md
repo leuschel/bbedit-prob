@@ -73,6 +73,7 @@ Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `s
   failing directives, and calls and exports of undefined predicates
 * Script **Run Prolog Tests**: run the PlUnit tests of the document and list those that fail
 * Script **Add Import**: import the predicate at the insertion point with `use_module`
+* Script **Find Dead Code**: list the predicates of the project that are never used
 * Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
 * Text > **Reformat Document** and **Reformat Selection**: indent the clauses
 * Go > **Named Symbol**: list the predicates and grammar rules of the document with their arity
@@ -83,7 +84,7 @@ Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `s
   only once in a clause (singleton variables) are marked, as are calls of predicates that are neither defined nor imported, and
   imported predicates that are not used
 
-The four scripts are in the submenu Prolog of the Scripts menu.
+The five scripts are in the submenu Prolog of the Scripts menu.
 
 The check saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
 uses are executed**. It stops after 60 seconds. Warnings in other files are not shown, errors are.
@@ -108,6 +109,22 @@ BBEdit shows a list. The predicate is added to the `use_module` directive of the
 after the other ones at the beginning of the file. The module is written as in the other files of the folder or project, e.g.,
 `probsrc(tools)`. Directives between `:- if` and `:- endif` are not changed. The document is not saved.
 In the Terminal: `scripts/prolog_add_import.pl FILE.pl NAME/ARITY [MODULE]` prints the changed file.
+
+**Find Dead Code** reads all Prolog files of the project (the git repository of the front document, or the folder with the file
+`tags`); nothing is executed, and for ProB it takes about ten seconds. The results of the front document are shown first.
+
+* Warnings: predicates that nothing in the project uses, that are only used by such predicates, or that are only changed with
+  `assert` and `retractall` but never read
+* Notes: predicates that are exported (or are in a file without module declaration) but not used in the project, and predicates
+  that are only used by tests, i.e., by PlUnit tests and by directives such as `:- assert_must_succeed(...)`
+
+Directives, hooks such as `portray/1`, predicates declared with `:- public`, and exported predicates whose name occurs in
+other source files of the repository (Tcl, C, Java, shell scripts, ...) are taken as used. So are predicates whose name occurs as data, because
+they may be called with `call/N`: with the option `--all`, those that are never called directly are listed as well. Names
+that are put together at runtime are only recognised in simple uses of `atom_concat/3`, and programs outside of the repository are not
+known, so check a predicate before you delete it. If a predicate is called in a way that is not found, declare it with
+`:- public` to keep it out of the list.
+In the Terminal: `scripts/prolog_dead_code.pl [--all] FOLDER` or `FILE.pl` for the predicates of one file
 
 **Update Prolog Tags** finds the predicates, grammar rules and dynamic declarations of all Prolog files in the git
 repository of the front document (or in its folder, if it is not in a repository) and writes them to the file `tags` at
