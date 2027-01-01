@@ -172,6 +172,11 @@ keywords and LaTeX commands (`\in` to `∈`). Since commit `0ba5b08`, the server
 
 * **Go to Definition**: for identifiers, operations, definitions, machine names and definition files, also in other
   files and for local variables; in a refinement, the declaration in the refined machine
+* **Find References to Selected Symbol**: all uses in the machines and definition files of the same folder, in open
+  documents and in the files used by the machine, including refinements
+* **Rename Symbol**: change an identifier, operation or definition in all these files. It is refused if the new name is
+  already used or the meaning would change. Machines, prefixes and fields of records cannot be renamed. Names in
+  strings (e.g., LTL formulas), traces and VisB files are not changed
 * **Show Symbol Help**: type (determined by ProB), declaration and comment of an identifier, or an explanation of an
   operator or keyword
 * the symbols of the document, for the list in Go > Named Symbol
@@ -183,7 +188,7 @@ It needs Java 17 or newer and brings its own version of ProB.
 
 1. Build the server with `./gradlew shadowJar`; commit `cd58015` (31 December 2026) or newer is required, as older
    versions do not work reliably with BBEdit. For the features in the list above, commit `0ba5b08` (1 January 2027)
-   or newer is needed
+   or newer is needed; finding references and renaming need commit `9c00cf9` or newer
 2. `make install-server JAR=path/to/b-language-server-all.jar` (on each computer)
 3. `make install` and relaunch BBEdit
 
