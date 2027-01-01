@@ -27,13 +27,15 @@ install:
 	plutil -lint -s $(MODULES)
 	bash -n scripts/prob_check.sh
 	bash -n scripts/sicstus_check.sh
+	bash -n scripts/prolog_tags.sh
 	bash -n scripts/b-language-server
 	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)" "$(BBSERVERS)"
 	cp -p scripts/b-language-server "$(BBSERVERS)/"
 	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/Check with ProB.sh"
 	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh"
 	cp scripts/sicstus_check.sh "$(BBSCRIPTS)/Check with SICStus.sh"
-	chmod +x "$(BBSCRIPTS)/Check with ProB.sh" "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh" "$(BBSCRIPTS)/Check with SICStus.sh"
+	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Update Prolog Tags.sh"
+	chmod +x "$(BBSCRIPTS)/Check with ProB.sh" "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh" "$(BBSCRIPTS)/Check with SICStus.sh" "$(BBSCRIPTS)/Update Prolog Tags.sh"
 	@for f in $(MODULES); do \
 		t="$(BBMODULES)/$$f"; \
 		cmp -s "$$f" "$$t" && continue; \

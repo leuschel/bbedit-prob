@@ -30,8 +30,9 @@ You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
   clauses of a predicate give one entry
 * Script **Check with SICStus**: list syntax errors, warnings (singleton variables, clauses that are not together, ...),
   failing directives, and calls and exports of undefined predicates
+* Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
 
-The script saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
+The check saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
 uses are executed**. It stops after 60 seconds. Warnings in other files are not shown, errors are.
 A file without module declaration that is included by another file of the same folder is checked as part of that file.
 Undefined predicates are found with `spxref`; clauses that load a file with `use_module/1` at runtime are not checked.
@@ -41,6 +42,14 @@ ProB comes with `src/pathes.pl`; for other projects, put your `user:file_search_
 
 SICStus is taken from the PATH of your login shell, otherwise the newest `/usr/local/sicstus4.*` is used.
 In the Terminal: `scripts/sicstus_check.sh FILE.pl`; there you can also set `SICSTUS` and `SICSTUS_CHECK_TIMEOUT`.
+
+**Update Prolog Tags** finds the predicates, grammar rules and dynamic declarations of all Prolog files in the git
+repository of the front document (or in its folder, if it is not in a repository) and writes them to the file `tags` at
+the top of it. Then select a predicate and use Search > Find Definition, or Definitions in the contextual menu. If
+there are several predicates with this name, BBEdit shows a list with their arguments. The names are also used for
+completion. Predicates defined as operators (`X <:> Y :- ...`) are not included. Run the script again after larger
+changes, and add `tags` to your `.gitignore` or `.git/info/exclude`.
+In the Terminal: `scripts/prolog_tags.sh FOLDER`
 
 BBEdit treats `.pl` files as Perl by default. To use the Prolog module for them, choose Prolog for the suffix `pl` in
 the Languages settings of BBEdit.
@@ -56,10 +65,19 @@ Relaunch BBEdit afterwards.
 
 With the [B language server](https://github.com/hhu-stups/b-language-server), BBEdit shows errors, warnings and
 undischarged well-definedness proof obligations whenever you open or save a machine, and completes identifiers,
-keywords and LaTeX commands (`\in` to `∈`). It needs Java 17 or newer and brings its own version of ProB.
+keywords and LaTeX commands (`\in` to `∈`). Since commit `0ba5b08`, the server also provides:
+
+* **Go to Definition**: for identifiers, operations, definitions, machine names and definition files, also in other
+  files and for local variables; in a refinement, the declaration in the refined machine
+* **Show Symbol Help**: type (determined by ProB), declaration and comment of an identifier, or an explanation of an
+  operator or keyword
+* the symbols of the document, for the list in Go > Named Symbol
+
+It needs Java 17 or newer and brings its own version of ProB.
 
 1. Build the server with `./gradlew shadowJar`; commit `cd58015` (31 December 2026) or newer is required, as older
-   versions do not work reliably with BBEdit
+   versions do not work reliably with BBEdit. For the features in the list above, commit `0ba5b08` (1 January 2027,
+   branch `symbols`) is needed
 2. `make install-server JAR=path/to/b-language-server-all.jar` (on each computer)
 3. `make install` and relaunch BBEdit
 
