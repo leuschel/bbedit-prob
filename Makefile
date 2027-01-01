@@ -31,6 +31,7 @@ install:
 	bash -n scripts/prob_diagrams.sh
 	bash -n scripts/b-language-server
 	perl -c scripts/prolog-indenter
+	perl -c scripts/b-unicode
 	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)/ProB" "$(BBSCRIPTS)/Prolog" "$(BBSERVERS)"
 	cp -p scripts/b-language-server scripts/prolog-indenter "$(BBSERVERS)/"
 	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check with ProB.sh"
@@ -39,9 +40,11 @@ install:
 	sed 's/^MODE="[a-z]*"/MODE="states"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show State Space with ProB.sh"
 	sed 's/^MODE="[a-z]*"/MODE="enabling"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show Enabling Diagram with ProB.sh"
 	sed 's/^MODE="[a-z]*"/MODE="visb"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show VisB with ProB.sh"
+	sed "s/^my .MODE = .*/my \$$MODE = 'unicode';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/Convert to Unicode.pl"
+	sed "s/^my .MODE = .*/my \$$MODE = 'ascii';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/Convert to ASCII.pl"
 	cp scripts/sicstus_check.sh "$(BBSCRIPTS)/Prolog/Check with SICStus.sh"
 	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Prolog/Update Prolog Tags.sh"
-	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/Prolog/*.sh
+	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/ProB/*.pl "$(BBSCRIPTS)"/Prolog/*.sh
 	# earlier versions put the scripts directly into the Scripts menu
 	cd "$(BBSCRIPTS)" && rm -f "Check with ProB.sh" "Check Well-Definedness with ProB.sh" "Show Diagrams with ProB.sh" \
 		"Show State Space with ProB.sh" "Show Enabling Diagram with ProB.sh" "Show VisB with ProB.sh" \

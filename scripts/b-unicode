@@ -1,0 +1,261 @@
+#!/usr/bin/perl
+# Convert the operators of B machines to Unicode or ASCII. Comments, strings, identifiers and white space are not changed.
+# The symbols are those of the grammar of ProB's parser (BParser.scc), which reads both versions in the same way.
+#
+#   b-unicode --unicode|--ascii FILE.mch [START END]
+# prints the converted machine; START and END restrict the conversion to a part of the text (in characters, from 0).
+# In BBEdit: convert the selection or, if there is none, the front document.
+use strict;
+use warnings;
+use utf8;
+use Unicode::Normalize 'NFC';
+
+# "make install" turns this file into one BBEdit script per direction, replacing the next line.
+my $MODE = 'unicode';
+
+# ASCII, Unicode, and further Unicode versions that are only converted to ASCII
+my @operators = (
+    ['!', '∀'], ['#', '∃'], ['%', 'λ', "\x{1d706}"], ['&', '∧'], ['or', '∨'], ['not', '¬'],
+    ['=>', '⇒', '⟹'], ['<=>', '⇔', '⟺'], ['/=', '≠'], ['<=', '≤'], ['>=', '≥'],
+    [':', '∈'], ['/:', '∉'], ['<:', '⊆'], ['<<:', '⊂', '⊊'], ['/<:', '⊈'], ['/<<:', '⊄'], ['::', ':∈'],
+    ['\\/', '∪'], ['/\\', '∩'], ['UNION', '⋃'], ['INTER', '⋂'], ['SIGMA', '∑'], ['PI', '∏'],
+    ['|->', '↦'], ['<->', '↔'], ['+->', '⇸'], ['-->', '→'], ['>+>', '⤔'], ['>->', '↣'], ['+->>', '⤀'], ['-->>', '↠'],
+    ['>->>', '⤖'], ['<|', '◁'], ['<<|', '⩤', '◀'], ['|>', '▷'], ['|>>', '⩥', '▶'], ['><', '⊗'], ['||', '∥', '‖'],
+    ['<--', '←', '⟵'], ['~', '⁻¹', '∼'], ['^', '⌒'], ['->', '⇾'], ['<-', '⇽'], ['/|\\', '↑'], ['\\|/', '↓'],
+    ['NATURAL', 'ℕ'], ['NATURAL1', 'ℕ₁', 'ℕ1'], ['INTEGER', 'ℤ'], ['REAL', 'ℝ'], ['POW', 'ℙ'], ['POW1', 'ℙ₁', 'ℙ1'],
+    ['btrue', '⊤'], ['bfalse', '⊥'],
+    # these look alike, are rarely available in fonts or have several meanings in ASCII: they are not converted to Unicode
+    ['*', undef, '∗', '×', '⨯'], ['-', undef, '−'], ['/', undef, '÷'], ['**', undef, '˄'], ['\\', undef, '∖'],
+    ['..', undef, '‥'], [':=', undef, '≔'], ['==', undef, '≜'], ['|', undef, '∣'], ['BOOL', undef, "\x{1d539}"],
+    ['<+', undef, "\x{e103}", '⋖'], ['<<->', undef, "\x{e100}"], ['<->>', undef, "\x{e101}"], ['<<->>', undef, "\x{e102}"],
+    # symbols without Unicode version, needed to find the end of the symbols above
+    ['>+>>'], ['@'], ['?'], ['='], ['<'], ['>'], ['+'], [','], [';'], ['$0'], ['$'],
+);
+my (%to_unicode, %to_ascii, @symbols);
+for (@operators) {
+    my ($ascii, $unicode, @more) = @$_;
+    $to_unicode{$ascii} = $unicode if defined $unicode;
+    $to_ascii{$_} = $ascii for grep { defined } $unicode, @more;
+    push @symbols, grep { defined } $ascii, $unicode, @more;
+}
+# the minus sign of these arrows may also be the Unicode one
+for my $arrow (grep { /-/ && /[<>]/ } map { $_->[0] } @operators) {
+    (my $variant = $arrow) =~ s/-/−/g;
+    $to_ascii{$variant} = $arrow;
+    push @symbols, $variant;
+}
+my $symbol = join '|', map { quotemeta } sort { length $b <=> length $a } grep { /[^\x00-\x7f]/ || !/^\w+$/ } @symbols;
+$symbol = qr/$symbol/;
+
+# The text as a list of [kind, text]; kinds: space, text (comments and strings), word, symbol, other
+my @kinds = ('space', 'text', 'word', 'symbol', 'word', 'symbol', 'other');
+my $token = qr{
+    (\s+)
+    | (/\*.*?(?:\*/|\z) | (?://|\#!)[^\r\n]* | \x27{3}(?:[^\\]|\\.)*?(?:\x27{3}|\z) | ```(?:[^\\]|\\.)*?(?:```|\z)
+        | "(?:[^"\\\r\n]|\\.)*(?:"|$) | `(?:[^`\\\r\n]|\\.)*(?:`|$))
+    | (\d\w*(?:\.\d\w*)?)
+    | ((?:ℕ₁|ℕ1|ℙ₁|ℙ1|[ℕℤℝℙ])(?![\w₀-₉]))
+    | ((?!λ|\x{1d706}|\x{1d539})[^\W\d_][\w₀-₉]*[′‘’]*)
+    | ($symbol)
+    | (.)
+}sxm;
+
+sub tokens {
+    my ($text) = @_;
+    my @tokens;
+    while ($text =~ /$token/g) { push @tokens, [$kinds[$#-  - 1], $+] }
+    return @tokens;
+}
+
+# The colon is no membership in rec(a:1), struct(a:INT) and x :(x > 0). Marks these colons as other.
+sub mark_colons {
+    my ($tokens) = @_;
+    my @code = grep { $_->[0] ne 'space' && $_->[0] ne 'text' } @$tokens;
+    my (@open, %end);
+    for my $i (0 .. $#code) {
+        if ($code[$i][1] =~ /^[(\[{]$/) { push @open, $i }
+        elsif ($code[$i][1] =~ /^[)\]}]$/ && @open) { $end{ pop @open } = $i }
+    }
+    my @level;    # for each open bracket: is it that of a record?
+    for my $i (0 .. $#code) {
+        my $text = $code[$i][1];
+        if ($text =~ /^[(\[{]$/) {
+            push @level, $text eq '(' && $i > 0 && $code[$i - 1][1] =~ /^(?:rec|struct)$/ ? 1 : 0;
+        }
+        elsif ($text =~ /^[)\]}]$/) { pop @level }
+        elsif ($text eq ':') {
+            if (@level && $level[-1] && $i > 1 && $code[$i - 2][1] =~ /^[(,]$/) { $code[$i][0] = 'other' }
+            elsif ($i < $#code && $code[$i + 1][1] eq '(' && defined $end{ $i + 1 }) {
+                my $depth = 0;
+                for my $t (map { $code[$_][1] } $i + 2 .. $end{ $i + 1 } - 1) {
+                    if ($t =~ /^[(\[{]$/) { $depth++ }
+                    elsif ($t =~ /^[)\]}]$/) { $depth-- }
+                    elsif (!$depth && $t =~ m{^(?:=|/=|≠|<|<=|≤|>|>=|≥|:|∈|/:|∉|/?<<?:|[⊆⊂⊈⊄!#∀∃&∧∨¬⇒⇔]|or|not|=>|<=>|btrue|bfalse)$}) {
+                        $code[$i][0] = 'other';
+                        last;
+                    }
+                }
+            }
+        }
+    }
+}
+
+# The dot of a quantification is followed by a bracket.
+sub before_bracket {
+    my ($tokens, $i) = @_;
+    $i++;
+    $i++ while $i < $#$tokens && $tokens->[$i][0] =~ /^(?:space|text)$/;
+    return $i <= $#$tokens && $tokens->[$i][1] eq '(';
+}
+
+sub convert {
+    my ($text, $unicode, $from, $to) = @_;
+    my @tokens = tokens($text);
+    mark_colons(\@tokens) if $unicode;
+    my ($position, $before, $length) = (0, '', 0);    # $length: of the result
+    my @result;
+    my ($start, $end);    # the converted part of the result
+    for my $i (0 .. $#tokens) {
+        my ($kind, $old) = @{ $tokens[$i] };
+        my $next = $i < $#tokens ? $tokens[$i + 1] : ['space', ''];
+        my $new = $old;
+        # a token that is only partly selected is not changed
+        $start = $length + $from - $position if !defined $start && $position + length $old > $from;
+        if ($position >= $from && $position + length $old <= $to) {
+            if ($unicode) {
+                $new = $to_unicode{$old} if ($kind eq 'symbol' || $kind eq 'word') && defined $to_unicode{$old};
+                if ($old eq '.') { $new = '·' if before_bracket(\@tokens, $i) }
+                elsif ($old eq '{') {
+                    my $k = $i + 1;
+                    $k++ while $k < $#tokens && $tokens[$k][0] eq 'space';
+                    if ($k <= $#tokens && $tokens[$k][1] eq '}' && $position + length($old) + ($k > $i + 1 ? length $next->[1] : 0) < $to) {
+                        $new = '∅';
+                        $tokens[$_][2] = 1 for $i + 1 .. $k;    # to be removed
+                    }
+                }
+            }
+            elsif ($kind eq 'symbol' && defined $to_ascii{$old}) { $new = $to_ascii{$old} }
+            elsif ($old =~ /^[·⋅•]$/) { $new = '.' if before_bracket(\@tokens, $i) }    # {x·x>1|x} has no ASCII version
+            elsif ($old eq '∅') { $new = '{}' }
+        }
+        $position += length $old;
+        next if $tokens[$i][2];
+        if ($new ne $old || ($i > 0 && $tokens[$i - 1][3])) {
+            # separate symbols that would be read as another symbol
+            if ($before ne '' && $new ne '' && joined($before, $new)) {
+                push @result, ' ';
+                $length++;
+                $end = $length if $position - length $old == $to;
+            }
+        }
+        $tokens[$i][3] = $new ne $old;
+        push @result, $new;
+        $length += length $new;
+        $before = $new eq '{}' ? '}' : $new if $new ne '';
+        $end = $position <= $to ? $length : $length - ($position - $to) if $position - length $old < $to;
+    }
+    my $result = join '', @result;
+    $start = $length if !defined $start;
+    $end = $start if !defined $end || $end < $start;
+    return wantarray ? ($result, $start, $end) : $result;
+}
+
+# Would the two tokens be split at another place if nothing is between them?
+sub joined {
+    my ($before, $symbol) = @_;
+    return 0 if "$before$symbol" =~ /\s/ || $before =~ m{^(?:/\*|//|["`'])};
+    my @all = tokens($before . $symbol);
+    return $all[0][1] ne $before;
+}
+
+sub applescript {
+    my ($script, @arguments) = @_;
+    utf8::encode($script);
+    open my $out, '-|:encoding(UTF-8)', 'osascript', '-e', $script, @arguments or return;
+    my $result = do { local $/; <$out> };
+    close $out or return;
+    return $result;
+}
+
+sub message {
+    my ($text) = @_;
+    utf8::encode($text);
+    applescript('on run argv
+        tell application "BBEdit" to display alert "Convert B operators" message (item 1 of argv)
+    end run', $text);
+    exit 1;
+}
+
+# BBEdit counts characters above U+FFFF, e.g., the mathematical lambda, twice.
+sub bbedit_length {
+    my ($text) = @_;
+    return length($text) + ($text =~ tr/\x{10000}-\x{10ffff}//);
+}
+
+# the position in Perl's characters
+sub perl_position {
+    my ($text, $position) = @_;
+    my $result = $position;
+    while ($text =~ /[\x{10000}-\x{10ffff}]/g) {
+        last if bbedit_length(substr($text, 0, $-[0])) >= $position;
+        $result--;
+    }
+    return $result;
+}
+
+sub convert_document {
+    my $name = $ENV{BB_DOC_NAME};
+    utf8::decode($name);
+    message('This script is for B machines (.mch, .ref, .imp, .sys, .def, .rmch).') if $name !~ /\.(?:mch|ref|imp|sys|def|rmch)$/i;
+    my $input = applescript('tell application "BBEdit"
+        set d to text document 1
+        set s to selection of text of d
+        return name of d & linefeed & (ID of d) & linefeed & (characterOffset of s) & linefeed & (length of s) & linefeed & (contents of text of d)
+    end tell');
+    my ($front, $id, $offset, $length, $text) = defined $input ? $input =~ /^([^\n]*)\n(\d+)\n(\d+)\n(\d+)\n(.*)\n$/s : ();
+    message('Could not read the document.') if !defined $text || NFC($front) ne NFC($name);
+    my ($first, $last) = $length ? ($offset - 1, $offset - 1 + $length) : (0, bbedit_length($text));
+    my ($from, $to) = map { perl_position($text, $_) } $first, $last;
+    my ($new, $start, $end) = convert($text, $MODE eq 'unicode', $from, $to);
+    return if $new eq $text;
+
+    require File::Temp;
+    my $file = File::Temp->new;
+    binmode $file, ':utf8';
+    my $converted = substr($new, $start, $end - $start);
+    print $file $converted;
+    close $file;
+    my $done = applescript('on run argv
+        set t to read (POSIX file (item 1 of argv)) as «class utf8»
+        set a to (item 2 of argv) as integer
+        set b to (item 3 of argv) as integer
+        set n to (item 4 of argv) as integer
+        tell application "BBEdit"
+            set d to text document id ((item 6 of argv) as integer)
+            if (item 5 of argv) is "unicode" and encoding of d does not start with "Unicode" then set encoding of d to "Unicode (UTF-8)"
+            set l to startLine of selection of text of d
+            set contents of (characters a thru b of text of d) to t
+            if n > 0 then
+                select (characters a thru (a + n - 1) of text of d)
+            else
+                select insertion point before line l of text of d
+            end if
+        end tell
+        return "ok"
+    end run', $file->filename, $first + 1, $last, $length ? bbedit_length($converted) : 0, $MODE, $id);
+    message('Could not change the document.') if !defined $done;
+}
+
+unless (caller) {
+    if (!@ARGV && defined $ENV{BB_DOC_NAME}) { convert_document(); exit 0 }
+    my ($option, $file, $from, $to) = @ARGV;
+    die "Usage: b-unicode --unicode|--ascii FILE.mch [START END]\n"
+        if !defined $file || $option !~ /^--(?:unicode|ascii)$/ || (@ARGV != 2 && @ARGV != 4);
+    open my $in, '<:raw', $file or die "Cannot open $file: $!\n";
+    my $text = do { local $/; <$in> };
+    $text = '' if !defined $text;
+    utf8::decode($text) or die "$file is not encoded in UTF-8\n";
+    binmode STDOUT, ':utf8';
+    print scalar convert($text, $option eq '--unicode', defined $from ? ($from, $to) : (0, length $text));
+}
+1;

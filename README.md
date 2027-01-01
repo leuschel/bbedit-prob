@@ -22,6 +22,8 @@ The files were built from the BBEedit Template.
 * Script **Show VisB with ProB**: show the [VisB](https://prob.hhu.de/visb/) visualisation of a machine with a
   definition `VISB_JSON_FILE` or `VISB_SVG_OBJECTS`, and step through a trace. For `M.mch` this is the trace in
   `M.prob2trace`, if there is such a file, otherwise a random animation with at most 10 steps
+* Scripts **Convert to Unicode** and **Convert to ASCII**: replace the operators in the selection or, if nothing is
+  selected, in the whole machine, e.g., `!x.(x:NATURAL => x>=0)` by `∀x·(x∈ℕ ⇒ x≥0)`
 
 The check scripts save the document, call `probcli` and list the problems in a BBEdit results window;
 click on a problem to go to its position. The machine is not animated and its operations are not executed.
@@ -39,6 +41,12 @@ set `MAX_STATES`, `VISB_STEPS` and `DIAGRAM_TIMEOUT`.
 The scripts need [probcli](https://prob.hhu.de/download/) 1.16.2 (older versions have not been tested) and Java.
 They look for `probcli` in your PATH, in the Homebrew folders and in `/Applications/ProB.app`.
 You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
+
+The Unicode conversion does not change comments, strings, identifiers and line breaks, and ProB reads both versions of
+a machine in the same way. Other tools, such as Atelier B, may not accept the Unicode symbols. Lines aligned with a column
+inside another line may have to be aligned again. A few operators stay in ASCII, e.g., `*`, `..`, `:=`, `<+` and `NAT`, and
+Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `scripts/b-unicode --unicode FILE.mch` and
+`scripts/b-unicode --ascii FILE.mch` print the converted machine.
 
 ## Features for Prolog
 
