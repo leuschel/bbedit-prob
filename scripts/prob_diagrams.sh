@@ -1,14 +1,21 @@
 #!/bin/bash
 # Show diagrams of the front BBEdit document in a BBEdit preview window. The diagrams are created by probcli and Graphviz.
 # "make install" turns this file into one BBEdit script per mode, replacing the next line.
-MODE="structure"   # structure: machine hierarchy etc.;  states: the first states of the state space
+MODE="structure"
+# structure: machine hierarchy etc.;  enabling: the enabling of operations, which can take long
+# states: the first states of the state space;  visb: VisB visualisation of a trace
 MAX_STATES="${MAX_STATES:-50}"
-TIMEOUT="${DIAGRAM_TIMEOUT:-20}"   # seconds
+VISB_STEPS="${VISB_STEPS:-10}"     # length of the random animation if there is no trace
 #
-# Outside of BBEdit: prob_diagrams.sh FILE [structure|states] prints the path of an HTML file with the diagrams
+# Outside of BBEdit: prob_diagrams.sh FILE [structure|enabling|states|visb] prints the path of an HTML file with the diagrams
 
 FILE="${1:-$BB_DOC_PATH}"
 MODE="${2:-$MODE}"
+case "$MODE" in
+    enabling) LIMIT=120 ;;
+    *) LIMIT=20 ;;
+esac
+TIMEOUT="${DIAGRAM_TIMEOUT:-$LIMIT}"   # seconds
 
 fail() {
     if [ -n "$BB_DOC_NAME" ]; then
@@ -30,7 +37,7 @@ export PATH
 PROBCLI="${PROBCLI:-$(command -v probcli)}"
 [ -x "$PROBCLI" ] || fail "Could not find probcli. Install ProB.app in /Applications or use: brew install hhu-stups/prob/prob"
 DOT="${DOT:-$(command -v dot)}"
-[ -x "$DOT" ] || fail "Could not find dot. Install Graphviz, e.g., with: brew install graphviz"
+[ -x "$DOT" ] || [ "$MODE" = visb ] || fail "Could not find dot. Install Graphviz, e.g., with: brew install graphviz"
 
 if [ -n "$BB_DOC_PATH" ] && [ -z "$1" ]; then
     osascript >/dev/null 2>&1 <<'OSA'
@@ -47,6 +54,7 @@ NAME="${FILE##*/}"
 OUT="${TMPDIR:-/tmp}/bbedit-prob-diagrams"
 ID=$(printf '%s' "$FILE" | cksum | cut -d ' ' -f 1)
 mkdir -p "$OUT" || fail "Could not create the folder $OUT"
+ARGUMENT="$1"
 HTML="$OUT/$NAME-$MODE-$ID.html"
 WORK=$(mktemp -d "$OUT/work.XXXXXX") || fail "Could not write to $OUT"
 trap 'rm -rf "$WORK"' EXIT
@@ -57,6 +65,7 @@ limited() {
         use POSIX ":sys_wait_h"; my ($limit, $log, @command) = @ARGV;
         my $pid = fork // exit 1;
         if (!$pid) { setpgrp(0, 0); open(STDOUT, ">", $log); open(STDERR, ">&STDOUT"); open(STDIN, "<", "/dev/null"); exec @command; exit 127 }
+        $SIG{TERM} = sub { kill("KILL", -$pid); exit 1 };
         my $end = time + $limit;
         while (waitpid($pid, WNOHANG) == 0) {
             if (time >= $end) { kill("KILL", -$pid); waitpid($pid, 0); open(my $h, ">>", $log); print $h "TIMEOUT\n"; exit 124 }
@@ -64,13 +73,64 @@ limited() {
         exit($? >> 8 || ($? ? 1 : 0))' "$TIMEOUT" "$@"
 }
 
+show() {
+    if [ -n "$ARGUMENT" ]; then
+        echo "$HTML"
+    else
+        BBEDIT=$(command -v bbedit || echo /Applications/BBEdit.app/Contents/Helpers/bbedit_tool)
+        "$BBEDIT" --preview "$HTML" || fail "BBEdit could not show $HTML"
+    fi
+}
+
+no_result() {
+    if grep -q '^TIMEOUT' "$WORK/main.log"; then fail "ProB did not finish within $TIMEOUT seconds."; fi
+    fail "ProB could not create $1 for $NAME: $(grep '^! ' "$WORK/main.log" | grep -v -e '\*\*\*' -e 'An error occurred' | head -3 | cut -c 3-300 | tr '\n' ' ')
+Use the script Check with ProB to see all problems."
+}
+
+# ProB creates an HTML page with the visualisation of all states of the trace
+if [ "$MODE" = "visb" ]; then
+    TRACE="${FILE%.*}.prob2trace"
+    # the initial state is shown if the trace or animation takes too long
+    limited "$WORK/init.log" "$PROBCLI" "$FILE" -init -visb "" "$WORK/init.html" &
+    if [ -f "$TRACE" ]; then
+        limited "$WORK/main.log" "$PROBCLI" "$FILE" -trace_replay json "$TRACE" -visb "" "$WORK/main.html"
+        NOTE="Trace ${TRACE##*/}"
+        if ! grep -q 'Perfect replay possible' "$WORK/main.log"; then NOTE="$NOTE (it does not fit this machine completely)"; fi
+    else
+        limited "$WORK/main.log" "$PROBCLI" "$FILE" -animate "$VISB_STEPS" -visb "" "$WORK/main.html"
+        NOTE="Random animation with at most $VISB_STEPS steps. To show a trace instead, save it as ${TRACE##*/}"
+    fi
+    RESULT="$WORK/main.html"
+    if [ ! -s "$RESULT" ] || grep -q '^TIMEOUT' "$WORK/main.log"; then
+        wait
+        RESULT="$WORK/init.html"
+        NOTE="Initial state. The trace or animation could not be shown$(grep -q '^TIMEOUT' "$WORK/main.log" && echo " within $TIMEOUT seconds")."
+    else
+        # not needed any more
+        pkill -P $! 2>/dev/null
+        wait 2>/dev/null
+    fi
+    if grep -q 'No VisB JSON file is specified' "$WORK/main.log" "$WORK/init.log"; then
+        fail "$NAME has no VisB visualisation: it contains no definition VISB_JSON_FILE or VISB_SVG_OBJECTS."
+    fi
+    [ -s "$RESULT" ] || no_result "the visualisation"
+    NAME="$NAME" NOTE="$NOTE" perl -pe '
+        sub escape { my $s = shift; $s =~ s/&/&amp;/g; $s =~ s/</&lt;/g; $s =~ s/>/&gt;/g; $s }
+        if (!$done && s/<body>/"<body><p style=\"font: 13px -apple-system, sans-serif; margin: 6px\"><b>" . escape($ENV{NAME}) . "<\/b> " . escape($ENV{NOTE}) . "<\/p>"/e) { $done = 1 }
+        ' "$RESULT" > "$WORK/page.html" && mv -f "$WORK/page.html" "$HTML" || fail "Could not write $HTML"
+    show
+    exit 0
+fi
+
 if [ "$MODE" = "states" ]; then
     KINDS="state_space"
     limited "$WORK/main.log" "$PROBCLI" "$FILE" -mc "$MAX_STATES" -nodead -noinv -noass -dot state_space "$WORK/state_space.dot"
+elif [ "$MODE" = "enabling" ]; then
+    KINDS="enable_graph"
+    limited "$WORK/main.log" "$PROBCLI" "$FILE" -dot enable_graph "$WORK/enable_graph.dot"
 else
-    KINDS="machine_hierarchy operations variable_modification_graph definitions enable_graph"
-    # the enabling graph needs the constraint solver and can take long: it must not delay the others
-    limited "$WORK/enable_graph.log" "$PROBCLI" "$FILE" -dot enable_graph "$WORK/enable_graph.dot" &
+    KINDS="machine_hierarchy operations variable_modification_graph definitions"
     case "$FILE" in
         # this diagram is only available after the initialisation
         *.rmch) KINDS="rule_dependency_graph $KINDS"
@@ -88,9 +148,7 @@ done
 wait
 
 if ! ls "$WORK"/*.svg >/dev/null 2>&1; then
-    if grep -q '^TIMEOUT' "$WORK/main.log"; then fail "ProB did not finish within $TIMEOUT seconds."; fi
-    fail "ProB could not create diagrams for $NAME: $(grep '^! ' "$WORK/main.log" | grep -v -e '\*\*\*' -e 'An error occurred' | head -3 | cut -c 3-300 | tr '\n' ' ')
-Use the script Check with ProB to see all problems."
+    no_result "diagrams"
 fi
 
 WORK="$WORK" KINDS="$KINDS" NAME="$NAME" MAX_STATES="$MAX_STATES" TIMEOUT="$TIMEOUT" perl -e '
@@ -137,9 +195,4 @@ section { padding: 4px 16px 16px; scroll-margin-top: 44px } h2 { font-size: 16px
 HTML
 ' > "$WORK/page.html" && mv -f "$WORK/page.html" "$HTML" || fail "Could not write $HTML"
 
-if [ -n "$1" ]; then
-    echo "$HTML"
-else
-    BBEDIT=$(command -v bbedit || echo /Applications/BBEdit.app/Contents/Helpers/bbedit_tool)
-    "$BBEDIT" --preview "$HTML" || fail "BBEdit could not show $HTML"
-fi
+show

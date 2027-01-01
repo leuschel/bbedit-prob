@@ -15,18 +15,24 @@ The files were built from the BBEedit Template.
 * Script **Check with ProB**: parse, type check and run ProB's static checks
 * Script **Check Well-Definedness with ProB**: list the proof obligations that ProB cannot discharge
 * Script **Show Diagrams with ProB**: show the machine hierarchy, the calls between operations, the variables read and
-  written by operations, the dependencies between definitions and the enabling of operations in a preview window
+  written by operations and the dependencies between definitions in a preview window
+* Script **Show Enabling Diagram with ProB**: show which operations can enable or disable which other operations. This
+  uses the constraint solver and can take a while
 * Script **Show State Space with ProB**: show the first 50 states of the machine in a preview window
+* Script **Show VisB with ProB**: show the [VisB](https://prob.hhu.de/visb/) visualisation of a machine with a
+  definition `VISB_JSON_FILE` or `VISB_SVG_OBJECTS`, and step through a trace. For `M.mch` this is the trace in
+  `M.prob2trace`, if there is such a file, otherwise a random animation with at most 10 steps
 
 The check scripts save the document, call `probcli` and list the problems in a BBEdit results window;
 click on a problem to go to its position. The machine is not animated and its operations are not executed.
 In BBEdit you can assign keyboard shortcuts to the scripts in the Menus & Shortcuts settings.
 
-The diagrams also need [Graphviz](https://graphviz.org) (`brew install graphviz`). Creating a diagram is stopped after 20
-seconds. The state space script executes the initialisation and operations of the machine, and for rules machines
-(`.rmch`) the diagram script executes the initialisation. The diagrams do not change while you edit: run the script
-again. In the Terminal, `scripts/prob_diagrams.sh FILE.mch [structure|states]` prints the path of the HTML file; there
-you can also set `MAX_STATES` and `DIAGRAM_TIMEOUT`.
+The diagrams (but not VisB) also need [Graphviz](https://graphviz.org) (`brew install graphviz`). Creating a diagram is
+stopped after 20 seconds, the enabling diagram after 2 minutes. The state space and VisB scripts execute the
+initialisation and operations of the machine, and for rules machines (`.rmch`) the diagram script executes the
+initialisation. The pages do not change while you edit: run the script again. In the Terminal,
+`scripts/prob_diagrams.sh FILE.mch [structure|enabling|states|visb]` prints the path of the HTML file; there you can also
+set `MAX_STATES`, `VISB_STEPS` and `DIAGRAM_TIMEOUT`.
 
 The scripts need [probcli](https://prob.hhu.de/download/) 1.16.2 (older versions have not been tested) and Java.
 They look for `probcli` in your PATH, in the Homebrew folders and in `/Applications/ProB.app`.
