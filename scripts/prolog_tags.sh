@@ -20,6 +20,10 @@ if [ -n "$1" ]; then
     ROOT="$1"
 else
     [ -n "$BB_DOC_PATH" ] || { message "Please save the document first: the tags are created for its project."; exit 1; }
+    case "$BB_DOC_PATH" in
+        *.pl|*.pro|*.plt) ;;
+        *) message "This script is for Prolog programs (.pl, .pro, .plt)."; exit 1 ;;
+    esac
     ROOT="$(dirname "$BB_DOC_PATH")"
     ROOT="$(git -C "$ROOT" rev-parse --show-toplevel 2>/dev/null || echo "$ROOT")"
 fi

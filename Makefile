@@ -30,17 +30,21 @@ install:
 	bash -n scripts/prolog_tags.sh
 	bash -n scripts/prob_diagrams.sh
 	bash -n scripts/b-language-server
-	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)" "$(BBSERVERS)"
+	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)/ProB" "$(BBSCRIPTS)/Prolog" "$(BBSERVERS)"
 	cp -p scripts/b-language-server "$(BBSERVERS)/"
-	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/Check with ProB.sh"
-	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="structure"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/Show Diagrams with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="states"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/Show State Space with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="enabling"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/Show Enabling Diagram with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="visb"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/Show VisB with ProB.sh"
-	cp scripts/sicstus_check.sh "$(BBSCRIPTS)/Check with SICStus.sh"
-	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Update Prolog Tags.sh"
-	chmod +x "$(BBSCRIPTS)/Check with ProB.sh" "$(BBSCRIPTS)/Check Well-Definedness with ProB.sh" "$(BBSCRIPTS)/Check with SICStus.sh" "$(BBSCRIPTS)/Update Prolog Tags.sh" "$(BBSCRIPTS)/Show Diagrams with ProB.sh" "$(BBSCRIPTS)/Show State Space with ProB.sh" "$(BBSCRIPTS)/Show Enabling Diagram with ProB.sh" "$(BBSCRIPTS)/Show VisB with ProB.sh"
+	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check with ProB.sh"
+	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check Well-Definedness with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="structure"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show Diagrams with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="states"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show State Space with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="enabling"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show Enabling Diagram with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="visb"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show VisB with ProB.sh"
+	cp scripts/sicstus_check.sh "$(BBSCRIPTS)/Prolog/Check with SICStus.sh"
+	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Prolog/Update Prolog Tags.sh"
+	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/Prolog/*.sh
+	# earlier versions put the scripts directly into the Scripts menu
+	cd "$(BBSCRIPTS)" && rm -f "Check with ProB.sh" "Check Well-Definedness with ProB.sh" "Show Diagrams with ProB.sh" \
+		"Show State Space with ProB.sh" "Show Enabling Diagram with ProB.sh" "Show VisB with ProB.sh" \
+		"Check with SICStus.sh" "Update Prolog Tags.sh"
 	@for f in $(MODULES); do \
 		t="$(BBMODULES)/$$f"; \
 		cmp -s "$$f" "$$t" && continue; \

@@ -30,6 +30,9 @@ OSA
 }
 
 [ -n "$FILE" ] || fail "Please save the document first: ProB reads the file on disk."
+case "$FILE" in
+    *.pl|*.pro|*.plt) fail "This script is for B, TLA+, CSP and Z models, not for Prolog programs." ;;
+esac
 
 # BBEdit does not inherit the PATH of the shell
 PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:/Applications/ProB.app/Contents/Resources"

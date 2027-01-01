@@ -25,6 +25,8 @@ The files were built from the BBEedit Template.
 
 The check scripts save the document, call `probcli` and list the problems in a BBEdit results window;
 click on a problem to go to its position. The machine is not animated and its operations are not executed.
+The scripts are in the submenu ProB of the Scripts menu. BBEdit cannot hide scripts depending on the language of the
+document, but they show a message if the document is a Prolog program.
 In BBEdit you can assign keyboard shortcuts to the scripts in the Menus & Shortcuts settings.
 
 The diagrams (but not VisB) also need [Graphviz](https://graphviz.org) (`brew install graphviz`). Creating a diagram is
@@ -46,6 +48,8 @@ You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
 * Script **Check with SICStus**: list syntax errors, warnings (singleton variables, clauses that are not together, ...),
   failing directives, and calls and exports of undefined predicates
 * Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
+
+The two scripts are in the submenu Prolog of the Scripts menu.
 
 The check saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
 uses are executed**. It stops after 60 seconds. Warnings in other files are not shown, errors are.

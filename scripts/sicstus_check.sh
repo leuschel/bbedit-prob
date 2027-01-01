@@ -21,6 +21,10 @@ OSA
 }
 
 [ -n "$FILE" ] || fail "Please save the document first: SICStus loads the file on disk."
+case "$FILE" in
+    *.pl|*.pro|*.plt) ;;
+    *) fail "This script is for Prolog programs (.pl, .pro, .plt)." ;;
+esac
 [ -f "$FILE" ] || fail "File not found: $FILE"
 FILE="$(cd "$(dirname "$FILE")" && pwd -P)/$(basename "$FILE")"
 
