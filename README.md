@@ -49,6 +49,9 @@ You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
   failing directives, and calls and exports of undefined predicates
 * Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
 * Text > **Reformat Document** and **Reformat Selection**: indent the clauses
+* Go > **Named Symbol**: list the predicates and grammar rules of the document with their arity
+* **Show Symbol Help**: show the head of the first clause of a predicate, the comment directly above it and its position
+* While you edit, brackets, quotes and comments that are not closed and clauses without a full stop are marked
 
 The two scripts are in the submenu Prolog of the Scripts menu.
 
@@ -71,12 +74,24 @@ completion. Predicates defined as operators (`X <:> Y :- ...`) are not included.
 changes, and add `tags` to your `.gitignore` or `.git/info/exclude`.
 In the Terminal: `scripts/prolog_tags.sh FOLDER`
 
-**Reformat Document** only changes the white space at the beginning of lines. The body of a clause is indented like most
+**Reformat Document** only changes the white space at the beginning of lines and removes it at the end,
+except in quotes that continue on the next line. The body of a clause is indented like most
 clauses of the file (otherwise by 4 spaces), arguments and goals in brackets are aligned with the first one, and `->`, `;`
 and closing brackets at the beginning of a line with the opening bracket. Comments starting in the first column, comments
 between clauses, block comments and text in quotes are kept. If a bracket or quote is not closed, nothing is changed.
-This is done by the small language server `scripts/prolog-indenter`, which needs nothing but the Perl of macOS. In the
-Terminal, `scripts/prolog-indenter FILE.pl` prints the indented file; `PROLOG_INDENT` sets the indentation of the bodies.
+
+The number of problems is shown by the coloured dot next to the function popup in the navigation bar. Only the first
+problem of a file is shown, and a green dot does not mean that there are no other errors: use **Check with SICStus** to find
+them. As in SICStus, a line break in quotes needs a `\` before it. Files with more than 5 million characters are not checked.
+
+**Show Symbol Help** first looks for a predicate with this name and number of arguments in the document, and then in the
+files it loads, which are found with the file `tags` written by **Update Prolog Tags**. Help for built-in predicates and
+libraries is taken from the manual that comes with SICStus (the newest `/usr/local/sicstus4.*`). If all this fails, the
+predicate is looked up in the other files of the project.
+
+The last four features are provided by the small language server `scripts/prolog-indenter`, which needs nothing but the
+Perl of macOS. In the Terminal, `scripts/prolog-indenter FILE.pl` prints the indented file (`PROLOG_INDENT` sets the
+indentation of the bodies), `--symbols FILE.pl` the predicates and `--check FILE.pl` the first problem.
 
 BBEdit treats `.pl` files as Perl by default. To use the Prolog module for them, choose Prolog for the suffix `pl` in
 the Languages settings of BBEdit.

@@ -1,9 +1,12 @@
 #!/usr/bin/perl
-# Indent Prolog source code. Only the white space at the beginning of lines is changed; comments, quoted text and
-# everything else within a line stay as they are.
+# Indent Prolog source code. Only the white space at the beginning and the end of lines is changed; comments, quoted text
+# and everything else within a line stay as they are.
 #
 #   prolog-indenter FILE.pl                print the indented file (the file itself is not changed)
-#   prolog-indenter --lsp                  language server for BBEdit: Text > Reformat Document / Reformat Selection
+#   prolog-indenter --check FILE.pl        print the first bracket, quote or clause that is not closed
+#   prolog-indenter --symbols FILE.pl      print the predicates with their lines
+#   prolog-indenter --lsp                  language server for BBEdit: Text > Reformat Document / Reformat Selection,
+#                                          Go > Named Symbol, Show Symbol Help and the problems above
 use strict;
 use warnings;
 
@@ -31,13 +34,19 @@ sub width {
 }
 
 # Arguments: reference to a list of lines without line break, first and last line to change (from 0).
-# Returns a list with the new indentation of each line (undef = unchanged). Dies for unbalanced brackets or quotes.
+# Returns a list with the new indentation of each line (undef = unchanged). Dies for unbalanced brackets or quotes
+# with { line, start, end, message }. If $info is given, it gets the list "clauses". Positions count from 0 and refer to the
+# original text. The numbers of the lines that end within quotes are added to the hash $quoted.
 sub indentation {
-    my ($lines, $from, $to) = @_;
+    my ($lines, $from, $to, $info, $quoted) = @_;
     my @result;
     my $STEP = body_indentation($lines);
     my $mode = '';             # '', a quote character or '/*'
-    my $mode_line = 0;
+    my ($mode_line, $mode_pos) = (0, 0);
+    my $clause;                # the clause that is being read: line, start and name, arity, kind of its predicate
+    my $last = [0, 0, 0];      # line, start and end of the previous token
+    my $operator = 0;          # the previous token was an operator
+    my $previous = $last;      # the last token before the current line
     my @stack;                 # open brackets; the first entry stands for the clause
     my $prev = '';             # kind of the previous token: '', 'sep', 'open', 'other'
     my ($comment_old, $comment_new, $comment_line) = (-1, 0, -2);    # last comment at the end of a line
@@ -46,6 +55,7 @@ sub indentation {
     LINE: for my $nr (0 .. $#$lines) {
         my $line = $lines->[$nr];
         push @result, undef;
+        $quoted->{$nr - 1} = 1 if $quoted && $mode =~ /^['"`]$/;
         my ($white, $rest) = $line =~ /^([ \t]*)(.*)$/s;
         my $old = width($white, 0);
         my $new = $old;
@@ -70,6 +80,8 @@ sub indentation {
             $new = $old if !$change || $nr < $from || $nr > $to;
             $result[-1] = $new if $new != $old || ($change && $nr >= $from && $nr <= $to && $white =~ /\t/);
         }
+        my $offset = length $white;
+        $previous = $last;
         my $start = $mode eq '' ? $new : $old;    # column of the first character after the indentation
         my $col = $start;
         pos($rest) = 0;
@@ -80,7 +92,15 @@ sub indentation {
                 if ($rest =~ m{\G.*?\*/}gcs) { $mode = '' } else { next LINE }
             }
             elsif ($mode ne '') {
-                if ($rest =~ /\G(?:[^\\$mode]|\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|$mode$mode)*$mode/gcs) { $mode = '' } else { next LINE }
+                if ($rest =~ /\G(?:[^\\$mode]|\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|$mode$mode)*$mode/gcs) { $mode = '' }
+                else {
+                    # not accepted by SICStus, but by other Prolog systems; therefore it is not a problem for the indentation
+                    die problem($mode_line, $mode_pos, $mode_pos + 1,
+                                "$mode is not closed on this line (a line break in quotes needs a \\ before it)")
+                        if $info && $rest !~ /\\$/;
+                    next LINE;
+                }
+                $last = [$nr, $offset + $p, $offset + pos $rest];
                 $prev = 'other';
             }
             elsif ($rest =~ /\G\s+/gc) { }
@@ -89,7 +109,7 @@ sub indentation {
                     (width(substr($rest, 0, $p), $old), $col, $nr);
                 last;
             }
-            elsif ($rest =~ m{\G/\*}gc) { ($mode, $mode_line) = ('/*', $nr) }
+            elsif ($rest =~ m{\G/\*}gc) { ($mode, $mode_line, $mode_pos) = ('/*', $nr, $offset + $p) }
             else {
                 if ($pending) {
                     if (delete $pending->{new}) { $pending->{sep} = $pending->{open}; $pending->{first} = $col }
@@ -99,49 +119,145 @@ sub indentation {
                 if (!@stack) {
                     return @result if $rest =~ /\Gend_of_file\s*\.\s*(?:%|$)/;    # the rest is not Prolog
                     @stack = ({ type => '', content => $STEP, first => $STEP, sep => $STEP, line => $nr });
+                    $clause = { line => $nr, start => $offset + $p, head => 1 };
+                }
+                # the head of the clause: name, or Module:name, followed by the arguments and :- or --> or the end
+                if ($clause->{head} && @stack == 1) {
+                    if (!defined $clause->{name}) {
+                        if ($rest =~ /\G(\p{Ll}\w*|'(?:[^'\\]|''|\\.)+')(?=(\()?)/g) {
+                            @$clause{qw(name arity name_start name_end)} = ($1, $2 ? 1 : 0, $offset + $p, $offset + pos $rest);
+                        }
+                        else { $clause->{head} = 0 }
+                        $clause->{directive} = 1 if substr($rest, $p, 2) eq ':-';
+                    }
+                    elsif ($rest =~ /\G:(?![-+*\/\\^<>=~:.?@#&\$])/ && !$clause->{args}) { delete $clause->{name} }
+                    elsif ($rest =~ /\G(:-|-->|\.(?=\s|%|$))/) { $clause->{head} = 0; $clause->{kind} = $1 eq '-->' ? '//' : '/' }
+                    elsif ($clause->{arity} && !$clause->{args}) { $clause->{args} = 1 }
+                    else { $clause->{head} = 0 }
+                    pos($rest) = $p;
                 }
                 my $top = $stack[-1];
+                my $symbol = $rest =~ /\G[-+*\/\\^<>=~:.?@#&\$]/;
+                $operator = 0 unless $symbol;
                 if ($rest =~ /\G0'(?:\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|''|[^\\])/gcs) { $prev = 'other' }
                 elsif ($rest =~ /\G0'\\$/gc) { $prev = 'other' }
                 elsif ($rest =~ /\G\d+'[0-9a-zA-Z]+/gc || $rest =~ /\G\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/gc
                        || $rest =~ /\G\w+/gc) { $prev = 'other' }
-                elsif ($rest =~ /\G(['"`])/gc) { ($mode, $mode_line) = ($1, $nr) }
+                elsif ($rest =~ /\G(['"`])/gc) { ($mode, $mode_line, $mode_pos) = ($1, $nr, $offset + $p) }
                 elsif ($rest =~ /\G([(\[{])/gc) {
                     # a bracket at the end of a line: the contents are indented relative to that line
                     push @stack, { type => $1, open => $col, sep => $start, content => $start + $STEP,
-                                   first => $start + $STEP, line => $nr, new => 1 };
+                                   first => $start + $STEP, line => $nr, new => 1, pos => $offset + $p };
                     $pending = $stack[-1];
                     $prev = 'open';
                 }
                 elsif ($rest =~ /\G([\])}])/gc) {
-                    die sprintf("line %d: unexpected %s\n", $nr + 1, $1)
+                    die problem($nr, $offset + $p, $offset + $p + 1, "unexpected $1")
                         if $top->{type} eq '' || $closing{$top->{type}} ne $1;
                     pop @stack;
                     $prev = 'other';
                 }
                 elsif ($rest =~ /\G([,;|!])/gc) {
                     $prev = $1 eq '!' ? 'other' : 'sep';
+                    $clause->{arity}++ if $1 eq ',' && $clause->{head} && @stack == 2;
                     if ($1 eq ';') { $pending = branch($top) }
                 }
                 elsif ($rest =~ /\G([-+*\/\\^<>=~:.?@#&\$]+)/gc) {
                     my $op = $1;
                     if ($op eq '.' && $rest =~ /\G(?=\s|%|$)/) {
-                        die sprintf("line %d: %s is not closed\n", $top->{line} + 1, $top->{type}) if @stack > 1;
+                        die problem($top->{line}, $top->{pos}, $top->{pos} + 1, "$top->{type} is not closed") if @stack > 1;
                         @stack = ();
+                        @$clause{qw(end_line end)} = ($nr, $offset + pos $rest);
+                        push @{ $info->{clauses} }, $clause if $info;
                         $prev = '';
                     }
                     elsif ($op eq '->' || $op eq '*->') { $prev = 'sep'; $pending = branch($top) }
-                    elsif (@stack == 1 && $op =~ /^(?::-|-->|\?-|==>|<=>)$/) { $prev = 'sep' }
+                    elsif (@stack == 1 && $op =~ /^(?::-|-->|\?-|==>|<=>)$/) {
+                        # a second neck: the full stop of the previous clause is missing
+                        die problem($clause->{line} < $nr ? @$previous : @$last,
+                                    'the clause does not end with a full stop')
+                            if $op =~ /^(?::-|-->)$/ && $clause->{neck}++ && $prev eq 'other' && !$operator;
+                        $prev = 'sep';
+                    }
                     else { $prev = 'other' }
+                    $operator = 1;
                 }
                 else { $rest =~ /\G./gcs; $prev = 'other' }
             }
+            $last = [$nr, $offset + $p, $offset + pos $rest]
+                if $mode eq '' && $prev ne '' && substr($rest, $p, 1) =~ /\S/ && substr($rest, $p, 2) ne '/*';
             $col = width(substr($rest, $p, pos($rest) - $p), $col);
         }
     }
-    die sprintf("line %d: %s is not closed\n", $mode_line + 1, $mode) if $mode ne '';
-    die sprintf("line %d: the clause has no end\n", $stack[0]{line} + 1) if @stack;
+    die problem($mode_line, $mode_pos, $mode_pos + length $mode, "$mode is not closed") if $mode ne '';
+    die problem($stack[-1]{line}, $stack[-1]{pos}, $stack[-1]{pos} + 1, "$stack[-1]{type} is not closed") if @stack > 1;
+    die problem(@$last, 'the clause does not end with a full stop') if @stack;
     return @result;
+}
+
+sub problem {
+    my ($line, $start, $end, $message) = @_;
+    return { line => $line, start => $start, end => $end, message => $message };
+}
+
+# $@ or a problem as text
+sub describe {
+    my ($problem) = @_;
+    return ref $problem ? sprintf('line %d: %s', $problem->{line} + 1, $problem->{message}) : $problem;
+}
+
+# The first problem or undef
+sub first_problem {
+    my ($lines) = @_;
+    my $info = { clauses => [] };
+    eval { indentation($lines, 0, -1, $info); 1 } or return $@;
+    return undef;
+}
+
+# The predicates: consecutive clauses give one entry, as do further clauses at another place.
+# After a problem the predicates are still listed: the analysis continues with the next clause in the first column.
+sub predicates {
+    my ($lines) = @_;
+    my (@result, %known, @declared);
+    my $first = 0;
+    my @rest = @$lines;
+    while (1) {
+        my $info = { clauses => [] };
+        my $ok = eval { indentation(\@rest, 0, -1, $info); 1 };
+        my $problem = $@;
+        for my $c (@{ $info->{clauses} }) {
+            $_ += $first for @$c{qw(line end_line)};
+            if ($c->{directive}) { push @declared, $c if join("\n", @$lines[$c->{line} .. $c->{end_line}]) =~ /^\s*:-\s*(?:dynamic|multifile|discontiguous)\b/ }
+            next unless defined $c->{kind};
+            $c->{name} =~ s/^'(.*)'$/$1/;
+            $c->{id} = "$c->{name}$c->{kind}$c->{arity}";
+            if (@result && $result[-1]{id} eq $c->{id}) { @{ $result[-1] }{qw(end_line end)} = @$c{qw(end_line end)} }
+            elsif (!$known{ $c->{id} }++) { push @result, $c }
+        }
+        last if $ok || !ref $problem;
+        my $next = @{ $info->{clauses} } ? $info->{clauses}[-1]{end_line} - $first + 1 : 0;
+        $next = $problem->{line} if $problem->{line} > $next;
+        $next++;
+        $next++ while $next <= $#rest && $rest[$next] !~ /^(?:[\p{Ll}'][^%]*(?::-|-->|\.\s*$)|:-)/;
+        last if $next > $#rest;
+        splice @rest, 0, $next;
+        $first += $next;
+    }
+    for my $d (@declared) {
+        my $start = $d->{start} + 2;
+        for my $i ($d->{line} .. $d->{end_line}) {
+            my $line = $lines->[$i];
+            pos($line) = $i == $d->{line} ? $start : 0;
+            while ($line =~ /\G(?:[^%a-z']|(?<=\w)[a-z])*([a-z]\w*|'[^']+')(\s*\/\s*(\d+))?/gc) {
+                next unless defined $2;
+                my ($name, $arity, $from, $to) = ($1, $3, $-[1], $+[1]);
+                $name =~ s/^'(.*)'$/$1/;
+                push @result, { id => "$name/$arity", kind => 'declared', line => $i, start => $from, name_start => $from,
+                                name_end => $to, end_line => $i, end => $to } unless $known{"$name/$arity"}++;
+            }
+        }
+    }
+    return sort { $a->{line} <=> $b->{line} || $a->{start} <=> $b->{start} } @result;
 }
 
 # ; or -> in a bracket: what follows is aligned with the next token of the line, if there is one
@@ -152,24 +268,276 @@ sub branch {
     return $top;
 }
 
+# The changes of the white space in the given lines: a list of [line, start, end, new text], from top to bottom.
+# The result may be shorter than the text, as what follows end_of_file is not changed.
+sub changes {
+    my ($lines, $from, $to) = @_;
+    my (%quoted, @changes);
+    my @new = indentation($lines, $from, $to, undef, \%quoted);
+    for my $i ($from .. ($to < $#new ? $to : $#new)) {
+        my $line = $lines->[$i];
+        my ($white) = $line =~ /^([ \t]*)/;
+        push @changes, [$i, 0, length $white, ' ' x $new[$i]] if defined $new[$i];
+        # 0' followed by a space is the code of the space
+        push @changes, [$i, $-[0], length $line, '']
+            if $line =~ /(?<![ \t])[ \t]+$/ && !$quoted{$i} && $line !~ /(?<!\w)0'[ \t]+$/;
+    }
+    return @changes;
+}
+
 sub indent_text {
     my ($text) = @_;
     my @lines = split /(\r\n|\n|\r)/, $text, -1;
     my @code = @lines[grep { $_ % 2 == 0 } 0 .. $#lines];
-    my @new = indentation(\@code, 0, $#code);
-    for my $i (0 .. $#new) {
-        next unless defined $new[$i];
-        $lines[2 * $i] =~ s/^[ \t]*/' ' x $new[$i]/e;
+    for (reverse changes(\@code, 0, $#code)) {
+        my ($line, $start, $end, $new) = @$_;
+        substr($lines[2 * $line], $start, $end - $start) = $new;
     }
     return join '', @lines;
 }
 
-# A language server with one service: document formatting
+# The name at a position of a line and its arity, which is undef if it is not clear
+sub predicate_at {
+    my ($lines, $line, $position) = @_;
+    return if !defined $lines->[$line];
+    my $text = $lines->[$line];
+    while ($text =~ /%.*|0'(?:\\.|''|.)|"(?:[^"\\]|\\.)*"|('(?:[^'\\]|''|\\.)+'|\b\p{Ll}\w*)/g) {
+        next if !defined $1;
+        my ($name, $start, $end) = ($1, $-[1], $+[1]);
+        last if $start > $position;
+        next if $end < $position || ($end == $position && substr($text, $end, 1) =~ /\w/);
+        $name =~ s/^'(.*)'$/$1/;
+        my $rest = substr($text, $end);
+        return ($name, $start, $end, $2, $1 eq '//') if $rest =~ m{^\s*(//?)\s*(\d+)};
+        return ($name, $start, $end, 0) if $rest !~ /^\(/;
+        # count the arguments
+        my $last = $line + 30 < $#$lines ? $line + 30 : $#$lines;
+        $rest = join "\n", $rest, @$lines[$line + 1 .. $last];
+        my ($depth, $arity) = (0, 1);
+        while ($rest =~ m{%.*|/\*.*?\*/|0'(?:\\.|''|.)|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|''|\\.)*'|([(\[\{])|([)\]\}])|(,)}gs) {
+            if (defined $1) { $depth++ }
+            elsif (defined $2) { return ($name, $start, $end, $arity) if --$depth == 0 }
+            elsif (defined $3) { $arity++ if $depth == 1 }
+        }
+        return ($name, $start, $end, undef);
+    }
+    return;
+}
+
+# The head of the clause in the given line and the comment directly above it as markdown
+sub explain {
+    my ($lines, $line, $where) = @_;
+    my $head = $lines->[$line];
+    for my $next ($line + 1 .. $line + 5) {
+        last if $head =~ /:-|-->|\.\s*$|%/ || $next > $#$lines;
+        (my $more = $lines->[$next]) =~ s/^\s+/ /;
+        $head .= $more;
+    }
+    $head =~ s/\s*(:-|-->).*$/ $1/ or $head =~ s/^(.{200}).+$/$1.../;
+    my @comment;
+    my $i = $line - 1;
+    $i-- while $i > 0 && $lines->[$i] =~ /^:-.*\.\s*(?:%.*)?$/;    # e.g., the block declaration
+    if ($i >= 0 && $lines->[$i] =~ m{\*/\s*$}) {
+        for (; $i >= 0 && @comment < 40; $i--) {
+            unshift @comment, $lines->[$i];
+            last if $lines->[$i] =~ m{/\*};
+        }
+        $comment[0] =~ s{^.*?/\*+}{};
+        $comment[-1] =~ s{\**/\s*$}{};
+        s/^\s*\*? ?// for @comment;
+    }
+    else {
+        unshift @comment, $1 while $i >= 0 && @comment < 40 && $lines->[$i--] =~ /^\s*%+!? ?(.*)$/;
+    }
+    @comment = grep { /\w/ && !/^\s*:-/ } @comment;    # no lines and no directives that are commented out
+    my $fence = '```';
+    my $text = "$fence\n$head\n$fence\n$where\n";
+    $text .= "\n$fence\n" . join("\n", @comment) . "\n$fence\n" if @comment;
+    return $text;
+}
+
+sub read_lines {
+    my ($file) = @_;
+    open my $in, '<:raw', $file or return;
+    my $text = do { local $/; <$in> };
+    utf8::decode($text) if defined $text;
+    return lines($text);
+}
+
+# The manual of the newest SICStus Prolog on this computer (or of the one given by SICSTUS), which comes as info files:
+# a hash from Name/Arity to a list of { text, library }; library is undef for built-in predicates
+my $manual;
+sub manual {
+    return $manual if $manual;
+    $manual = {};
+    my @folders;
+    (my $root = $ENV{SICSTUS} || '') =~ s{/bin/+[^/]*$}{};
+    @folders = glob "\Q$root\E/lib/sicstus-*/doc/info" if $root ne '';
+    @folders = glob '/usr/local/sicstus4.*/lib/sicstus-*/doc/info' if !@folders;
+    my $version = sub { $_[0] =~ m{/sicstus-(\d+)\.(\d+)\.(\d+)(beta)?} ? sprintf('%03d%03d%03d%d', $1, $2, $3, $4 ? 0 : 1) : '' };
+    my ($folder) = sort { $version->($b) cmp $version->($a) } @folders or return $manual;
+    my $text = join '', map { join "\n", @{ read_lines($_) || [] }, '' } glob "\Q$folder\E/sicstus.info-*";
+    my %library;    # the library that a chapter or one of its sections belongs to
+    for my $node (split /\x1f\n/, $text) {
+        my ($name, $title, $body) = $node =~ /^File: [^\n]*?Node: ([^,\n]*)[^\n]*\n\n(.*?)\n[-=~*.]{4,}\n\s*(.*)$/s or next;
+        my ($up) = $node =~ /^File: [^\n]*?Up: ([^,\n]*)/;
+        $library{$name} = $name =~ /^lib-(\w+)/ ? $1 : $library{ defined $up ? $up : '' };
+        if ($name =~ /^mpg-ref-/) {
+            $body =~ s/\n\n(?:See Also|Examples?)\n-+\n.*$//s;
+            $body =~ s/^(\w[\w ]*)\n-{3,}\n/$1:/gm;
+            $body =~ s/^Synopsis:\s*//;
+            while ($title =~ m{'([^'\s]+)/(?:(\d+)|\[([\d, ]+)\])'}g) {
+                my ($predicate, @arities) = ($1, defined $2 ? $2 : split /\s*,\s*/, $3);
+                push @{ $manual->{"$predicate/$_"} }, { text => $body } for @arities;
+            }
+        }
+        elsif (my $library = $library{$name}) {
+            # the description of one or several predicates is indented
+            while ($body =~ /^('\p{Ll}(?:[^\n]*\n(?! {5}|\n))*[^\n]*\n(?:(?: {5}[^\n]*)?\n)+)/gm) {
+                my $entry = $1;
+                my ($heads) = $entry =~ /^(.*?\n)(?:\n| {5})/s or next;
+                my %seen;
+                for my $line (split /\n(?=')/, $heads) {
+                    $line =~ s/^'//;
+                    my ($predicate, undef, undef, $arity) = predicate_at([$line], 0, 0) or next;
+                    push @{ $manual->{"$predicate/$arity"} }, { text => $entry, library => $library }
+                        if defined $arity && !$seen{"$predicate/$arity"}++;
+                }
+            }
+        }
+    }
+    return $manual;
+}
+
+sub manual_help {
+    my ($name, $arity, $directives) = @_;
+    # operators are used without brackets
+    my ($id) = grep { manual()->{$_} } map { "$name/$_" }
+        defined $arity && $arity > 0 ? $arity
+        : $name =~ /^(?:is|dynamic|multifile|discontiguous|volatile|block|mode|meta_predicate|initialization|public)$/ ? (1, 2) : 0;
+    return if !$id;
+    my @entries = @{ manual()->{$id} };
+    my @builtin = grep { !$_->{library} } @entries;
+    my @imported = grep { $_->{library} && $directives =~ /\blibrary\(\s*$_->{library}\b/ } @entries;
+    @entries = @imported ? @imported : @builtin ? @builtin : @entries;
+    return map {
+        my @lines = split /\n/, $_->{text};
+        @lines = (@lines[0 .. 29], '...') if @lines > 30;
+        for (@lines) {
+            s/\*note ([^:]*)::/$1/g;
+            s/^( *)'(\S.*)'$/$1$2/;    # the head of a predicate
+        }
+        "```\n" . join("\n", @lines) . "\n```\n$id, " . ($_->{library} ? "library($_->{library})" : 'built-in')
+            . " (SICStus Prolog manual)\n";
+    } @entries[0 .. ($#entries < 2 ? $#entries : 2)];
+}
+
+# Help for the predicate at a position. It is taken from
+# 1. the document, 2. the files of the project that it loads, found with the file tags, 3. the SICStus manual,
+# 4. other files of the project
+sub help {
+    my ($lines, $file, $line, $position) = @_;
+    my ($name, $start, $end, $arity, $grammar) = predicate_at($lines, $line, $position) or return;
+    my $matches = sub {
+        my ($n, $rule) = @_;
+        return 1 if !defined $arity;
+        return $rule && $n == $arity if $grammar;
+        return $n == $arity || ($rule && $n + 2 == $arity);    # a grammar rule can be called with its two lists
+    };
+    my @found;
+    for (predicates($lines)) {
+        my ($n, $slashes, $a) = $_->{id} =~ m{^(.*?)(//?)(\d+)$}s or next;
+        push @found, explain($lines, $_->{line}, "$_->{id}, line " . ($_->{line} + 1))
+            if $n eq $name && $matches->($a, $slashes eq '//');
+    }
+    return (join("\n---\n", @found), $start, $end) if @found;
+
+    my $directives = join "\n", @$lines;
+    my @loads = $directives =~ /^\s*:-\s*((?:use_module|ensure_loaded|include|load_files|\[)(?:%.*|'[^'\n]*'|[^.%']|\.(?!\s|$))*)/gm;
+    s/%.*//g for @loads;
+    $directives = join "\n", @loads;
+    my ($folder, $tags, @entries) = ($file, 0);
+    while (!$tags && $folder =~ s{/[^/]*$}{} && $folder ne '') {
+        next if !-f "$folder/tags";
+        $tags = 1;
+        open my $in, '<:raw', "$folder/tags" or last;
+        my $prefix = "$name\t";
+        utf8::encode($prefix);
+        while (my $entry = <$in>) {
+            next if substr($entry, 0, length $prefix) ne $prefix;
+            utf8::decode($entry);
+            my ($path, $pattern, $kind, $module, $signature) =
+                $entry =~ m{^[^\t]*\t([^\t]*)\t/\^(.*)\$/;"\t(\w)\tmodule:([^\t]*)\tsignature:(.*)$} or next;
+            my $n = $signature =~ /^\(\)$/ ? 0 : (predicate_at(["p$signature"], 0, 0))[3];
+            next if defined $n && !$matches->($n, $kind eq 'g');
+            $pattern =~ s{\\([\\/])}{$1}g;
+            # 3: imported by name, 2: the file is loaded, 1: another module, 0: a file that is not a module
+            my ($base) = $path =~ m{([^/]*?)(?:\.\w+)?$};
+            my $score = $module eq 'user' ? 0 : 1;
+            for my $load (@loads) {
+                next if $load !~ /^\W*\w*\W*(?:\w+\()?[^,]*?(?<!\w)\Q$base\E(?!\w)/;
+                my $list = $load =~ /,\s*\[(.*)\]/s ? $1 : undef;
+                my $this = defined $list && $list !~ /(?<!\w)'?\Q$name\E'?\s*\/\// && $list !~ /(?<!\w)'?\Q$name\E'?\s*\// ? 1
+                         : defined $list ? 3 : 2;
+                $score = $this if $this > $score;
+            }
+            push @entries, { path => $path, pattern => $pattern, score => $score,
+                             id => defined $n ? "$name/" . ($kind eq 'g' ? '/' : '') . $n : $name };
+        }
+    }
+    my $best = 0;
+    for (@entries) { $best = $_->{score} if $_->{score} > $best }
+    @entries = grep { $_->{score} == $best } @entries;
+    @found = manual_help($name, $arity, $directives) if $best < 2;
+    if (!@found) {
+        for (@entries[0 .. ($#entries < 4 ? $#entries : 4)]) {
+            my $other = read_lines("$folder/$_->{path}") || [];
+            my $pattern = $_->{pattern};
+            my ($i) = grep { $other->[$_] eq $pattern } 0 .. $#$other;
+            push @found, defined $i ? explain($other, $i, "$_->{id}, $_->{path}, line " . ($i + 1))
+                                    : "$_->{id}, $_->{path} (the tags are out of date: run Update Prolog Tags)\n";
+        }
+        push @found, '(' . (@entries - 5) . " more)\n" if @entries > 5;
+    }
+    push @found, "No definition of $name/$arity found"
+        . ($tags ? '.' : ' in this file. Run Update Prolog Tags to find the predicates of other files.') . "\n" if !@found && $arity;
+    return if !@found;
+    return (join("\n---\n", @found), $start, $end);
+}
+
+sub lines { return [split /\r\n|\n|\r/, defined $_[0] ? $_[0] : '', -1] }
+
+# Positions of the language server protocol count UTF-16 units
+sub range {
+    my ($lines, $line, $start, $end_line, $end) = @_;
+    my $position = sub {
+        my ($l, $c) = @_;
+        my $before = substr $lines->[$l], 0, $c;
+        return { line => $l, character => $c + ($before =~ tr/\x{10000}-\x{10FFFF}//) };
+    };
+    return { start => $position->($line, $start), end => $position->($end_line, $end) };
+}
+
+sub publish {
+    my ($send, $uri, $text) = @_;
+    my @problems;
+    if (defined $text && length $text < 5_000_000) {
+        my $lines = lines($text);
+        my $problem = first_problem($lines);
+        push @problems, { range => range($lines, @$problem{qw(line start line end)}), severity => 1,
+                          source => 'Prolog', message => $problem->{message} } if ref $problem;
+    }
+    $send->({ method => 'textDocument/publishDiagnostics', params => { uri => $uri, diagnostics => \@problems } });
+}
+
+# A language server: formatting, the list of predicates and brackets, quotes and clauses that are not closed
 sub serve {
     require JSON::PP;
     my $json = JSON::PP->new->utf8->allow_nonref;
     my %documents;
+    my %check;                  # documents whose problems have to be determined
     my $shutdown = 0;
+    my $input = '';
     binmode STDIN;
     binmode STDOUT;
     $| = 1;
@@ -178,17 +546,25 @@ sub serve {
         print 'Content-Length: ', length($body), "\r\n\r\n", $body;
     };
     while (1) {
-        my $length;
-        while (1) {
-            my $header = <STDIN>;
-            return unless defined $header;
-            $length = $1 if $header =~ /^Content-Length:\s*(\d+)/i;
-            last if $header =~ /^\r?\n$/;
-        }
-        next unless defined $length;
-        my $body = '';
-        while (length $body < $length) {
-            read(STDIN, $body, $length - length $body, length $body) or return;
+        my $body;
+        until (defined $body) {
+            if ($input =~ /^(.*?\r?\n)\r?\n/s) {
+                my ($header, $start) = ($1, $+[0]);
+                my $length = $header =~ /^Content-Length:\s*(\d+)/im ? $1 : 0;
+                if (length $input >= $start + $length) {
+                    $body = substr $input, $start, $length;
+                    substr($input, 0, $start + $length) = '';
+                    last;
+                }
+            }
+            # the problems are only determined when there has been no message for a moment, e.g., while typing
+            my $ready = '';
+            vec($ready, fileno(STDIN), 1) = 1;
+            if (%check && !select($ready, undef, undef, 0.3)) {
+                publish($send, $_, $documents{$_}) for sort keys %check;
+                %check = ();
+            }
+            sysread(STDIN, $input, 65536, length $input) or return;
         }
         my $message = eval { $json->decode($body) } or next;
         my $method = $message->{method} or next;
@@ -198,6 +574,8 @@ sub serve {
         if ($method eq 'initialize') {
             $result = {
                 capabilities => {
+                    hoverProvider => JSON::PP::true(),
+                    documentSymbolProvider => JSON::PP::true(),
                     textDocumentSync => { openClose => JSON::PP::true(), change => 1 },
                     documentFormattingProvider => JSON::PP::true(),
                     documentRangeFormattingProvider => JSON::PP::true(),
@@ -205,31 +583,53 @@ sub serve {
                 serverInfo => { name => 'prolog-indenter' },
             };
         }
-        elsif ($method eq 'textDocument/didOpen') { $documents{$uri} = $p->{textDocument}{text} }
-        elsif ($method eq 'textDocument/didChange') { $documents{$uri} = $p->{contentChanges}[-1]{text} }
-        elsif ($method eq 'textDocument/didClose') { delete $documents{$uri} }
+        elsif ($method eq 'textDocument/didOpen') { $documents{$uri} = $p->{textDocument}{text}; $check{$uri} = 1 }
+        elsif ($method eq 'textDocument/didChange') { $documents{$uri} = $p->{contentChanges}[-1]{text}; $check{$uri} = 1 }
+        elsif ($method eq 'textDocument/didClose') { delete $documents{$uri}; delete $check{$uri}; publish($send, $uri, undef) }
+        elsif ($method eq 'textDocument/documentSymbol') {
+            my $lines = lines($documents{$uri});
+            $result = [map { {
+                name => $_->{id},
+                kind => 12,    # function
+                detail => $_->{kind} eq '//' ? 'grammar rule' : $_->{kind} eq '/' ? 'predicate' : 'declared predicate',
+                range => range($lines, @$_{qw(line start end_line end)}),
+                selectionRange => range($lines, @$_{qw(line name_start line name_end)}),
+            } } predicates($lines)];
+        }
         elsif ($method =~ m{^textDocument/(?:range)?[fF]ormatting$}) {
             $result = [];
-            my @lines = split /\r\n|\n|\r/, defined $documents{$uri} ? $documents{$uri} : '', -1;
+            my @lines = @{ lines($documents{$uri}) };
             my ($from, $to) = (0, $#lines);
             if (my $range = $p->{range}) {
                 ($from, $to) = ($range->{start}{line}, $range->{end}{line});
                 $to-- if $to > $from && $range->{end}{character} == 0;
             }
-            my @new = eval { indentation(\@lines, $from, $to) };
+            my @changes = eval { changes(\@lines, $from, $to) };
             if ($@) {
-                chomp(my $reason = $@);
+                my $reason = describe($@);
                 $send->({ method => 'window/showMessage',
                           params => { type => 2, message => "The indentation was not changed: $reason" } });
             }
-            for my $i (0 .. $#new) {
-                next unless defined $new[$i];
-                my ($white) = $lines[$i] =~ /^([ \t]*)/;
-                push @$result, {
-                    range => { start => { line => $i, character => 0 }, end => { line => $i, character => length $white } },
-                    newText => ' ' x $new[$i],
-                };
+            for (@changes) {
+                my ($line, $start, $end, $new) = @$_;
+                push @$result, { range => range(\@lines, $line, $start, $line, $end), newText => $new };
             }
+        }
+        elsif ($method eq 'textDocument/hover' && $p->{position}) {
+            my $lines = lines($documents{$uri});
+            my ($line, $character) = @{ $p->{position} }{qw(line character)};
+            (my $file = $uri) =~ s{^file://[^/]*}{};
+            $file =~ s/%([0-9a-fA-F]{2})/chr hex $1/ge;
+            # from UTF-16 units to characters
+            my $position = 0;
+            for (split //, defined $lines->[$line] ? $lines->[$line] : '') {
+                $character -= ord($_) > 0xFFFF ? 2 : 1;
+                last if $character < 0;
+                $position++;
+            }
+            my ($text, $start, $end) = help($lines, $file, $line, $position);
+            $result = { contents => { kind => 'markdown', value => $text }, range => range($lines, $line, $start, $line, $end) }
+                if defined $text;
         }
         elsif ($method eq 'shutdown') { $shutdown = 1 }
         elsif ($method eq 'exit') { exit($shutdown ? 0 : 1) }
@@ -243,16 +643,36 @@ sub serve {
 
 unless (caller) {
     if (@ARGV == 1 && $ARGV[0] eq '--lsp') { serve() }
-    elsif (@ARGV == 1) {
+    else {
+        my $option = @ARGV == 2 && $ARGV[0] =~ /^--(check|symbols)$/ ? $1 : '';
+        shift @ARGV if $option;
+        die "Usage: prolog-indenter [--check | --symbols] FILE.pl | --lsp\n" if @ARGV != 1;
         open my $in, '<:raw', $ARGV[0] or die "Cannot open $ARGV[0]: $!\n";
         my $text = do { local $/; <$in> };
+        $text = '' unless defined $text;
         my $utf8 = utf8::decode($text);
-        my $result = eval { indent_text(defined $text ? $text : '') };
-        if ($@) { print STDERR "$ARGV[0]: $@"; exit 1 }
-        utf8::encode($result) if $utf8;
         binmode STDOUT;
-        print $result;
+        if ($option eq 'check') {
+            my $problem = first_problem(lines($text));
+            if ($problem) {
+                print ref $problem ? sprintf("%s:%d:%d: error: %s\n", $ARGV[0], $problem->{line} + 1, $problem->{start} + 1,
+                                             $problem->{message}) : $problem;
+                exit 1;
+            }
+        }
+        elsif ($option eq 'symbols') {
+            for (predicates(lines($text))) {
+                my $entry = $_->{line} + 1 . ": $_->{id}\n";
+                utf8::encode($entry) if $utf8;
+                print $entry;
+            }
+        }
+        else {
+            my $result = eval { indent_text($text) };
+            if ($@) { print STDERR "$ARGV[0]: ", describe($@), "\n"; exit 1 }
+            utf8::encode($result) if $utf8;
+            print $result;
+        }
     }
-    else { die "Usage: prolog-indenter FILE.pl | --lsp\n" }
 }
 1;
