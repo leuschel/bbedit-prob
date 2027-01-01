@@ -48,6 +48,7 @@ You can also use the script in the Terminal: `scripts/prob_check.sh FILE.mch`
 * Script **Check with SICStus**: list syntax errors, warnings (singleton variables, clauses that are not together, ...),
   failing directives, and calls and exports of undefined predicates
 * Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
+* Text > **Reformat Document** and **Reformat Selection**: indent the clauses
 
 The two scripts are in the submenu Prolog of the Scripts menu.
 
@@ -70,12 +71,19 @@ completion. Predicates defined as operators (`X <:> Y :- ...`) are not included.
 changes, and add `tags` to your `.gitignore` or `.git/info/exclude`.
 In the Terminal: `scripts/prolog_tags.sh FOLDER`
 
+**Reformat Document** only changes the white space at the beginning of lines. The body of a clause is indented like most
+clauses of the file (otherwise by 4 spaces), arguments and goals in brackets are aligned with the first one, and `->`, `;`
+and closing brackets at the beginning of a line with the opening bracket. Comments starting in the first column, comments
+between clauses, block comments and text in quotes are kept. If a bracket or quote is not closed, nothing is changed.
+This is done by the small language server `scripts/prolog-indenter`, which needs nothing but the Perl of macOS. In the
+Terminal, `scripts/prolog-indenter FILE.pl` prints the indented file; `PROLOG_INDENT` sets the indentation of the bodies.
+
 BBEdit treats `.pl` files as Perl by default. To use the Prolog module for them, choose Prolog for the suffix `pl` in
 the Languages settings of BBEdit.
 
 ## Installing with make
 
-`make install` installs the language modules and the scripts (as `ProB.bbpackage`) in the support folder of BBEdit:
+`make install` installs the language modules, the scripts and the Prolog indenter (as `ProB.bbpackage`) in the support folder of BBEdit:
 `~/Dropbox/Application Support/BBEdit/` if that folder exists, otherwise `~/Library/Application Support/BBEdit/`.
 Only modules that differ from the installed ones are replaced; the old versions are kept in `backup/`.
 Relaunch BBEdit afterwards.

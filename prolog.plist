@@ -571,6 +571,19 @@
 		<string>:-volatile</string>
 	 </array>
 	 
+	<!-- Text > Reformat Document and Reformat Selection -->
+	<key>BBLMLanguageServerInfo</key>
+	<dict>
+		<key>ServerCommand</key>
+		<string>prolog-indenter</string>
+		<key>ServerArguments</key>
+		<array>
+			<string>--lsp</string>
+		</array>
+		<key>ServerLanguageID</key>
+		<string>prolog</string>
+	</dict>
+
 	<key>BBLMSuffixMap</key>
 	<array>
 		<dict>

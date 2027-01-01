@@ -30,8 +30,9 @@ install:
 	bash -n scripts/prolog_tags.sh
 	bash -n scripts/prob_diagrams.sh
 	bash -n scripts/b-language-server
+	perl -c scripts/prolog-indenter
 	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)/ProB" "$(BBSCRIPTS)/Prolog" "$(BBSERVERS)"
-	cp -p scripts/b-language-server "$(BBSERVERS)/"
+	cp -p scripts/b-language-server scripts/prolog-indenter "$(BBSERVERS)/"
 	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check with ProB.sh"
 	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check Well-Definedness with ProB.sh"
 	sed 's/^MODE="[a-z]*"/MODE="structure"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show Diagrams with ProB.sh"

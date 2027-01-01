@@ -1,0 +1,258 @@
+#!/usr/bin/perl
+# Indent Prolog source code. Only the white space at the beginning of lines is changed; comments, quoted text and
+# everything else within a line stay as they are.
+#
+#   prolog-indenter FILE.pl                print the indented file (the file itself is not changed)
+#   prolog-indenter --lsp                  language server for BBEdit: Text > Reformat Document / Reformat Selection
+use strict;
+use warnings;
+
+my $TAB  = 4;                           # width of tabs inside a line
+
+# The indentation of clause bodies: what most clauses of the file use, otherwise 4
+sub body_indentation {
+    my ($lines) = @_;
+    return $ENV{PROLOG_INDENT} if $ENV{PROLOG_INDENT};
+    my %count;
+    for my $i (1 .. $#$lines) {
+        next unless $lines->[$i - 1] =~ /^[a-z].*(?::-|-->)\s*$/ && $lines->[$i] =~ /^([ \t]+)[^\s%]/;
+        my $n = width($1, 0);
+        $count{$n}++ if $n >= 2 && $n <= 8;
+    }
+    my ($best) = sort { $count{$b} <=> $count{$a} || $b <=> $a } keys %count;
+    return $best || 4;
+}
+
+sub width {
+    my ($text, $col) = @_;
+    return $col + length $text if index($text, "\t") < 0;
+    for (split //, $text) { $col += $_ eq "\t" ? $TAB - $col % $TAB : 1 }
+    return $col;
+}
+
+# Arguments: reference to a list of lines without line break, first and last line to change (from 0).
+# Returns a list with the new indentation of each line (undef = unchanged). Dies for unbalanced brackets or quotes.
+sub indentation {
+    my ($lines, $from, $to) = @_;
+    my @result;
+    my $STEP = body_indentation($lines);
+    my $mode = '';             # '', a quote character or '/*'
+    my $mode_line = 0;
+    my @stack;                 # open brackets; the first entry stands for the clause
+    my $prev = '';             # kind of the previous token: '', 'sep', 'open', 'other'
+    my ($comment_old, $comment_new, $comment_line) = (-1, 0, -2);    # last comment at the end of a line
+    my %closing = ('(' => ')', '[' => ']', '{' => '}');
+
+    LINE: for my $nr (0 .. $#$lines) {
+        my $line = $lines->[$nr];
+        push @result, undef;
+        my ($white, $rest) = $line =~ /^([ \t]*)(.*)$/s;
+        my $old = width($white, 0);
+        my $new = $old;
+        if ($mode eq '') {
+            next if $rest =~ /^\s*$/;
+            next if $nr == 0 && $rest =~ /^#!/;
+            my $change = 1;
+            if ($rest =~ /^%/ || ($rest =~ m{^/\*} && $rest !~ m{^/\*.*?\*/\s*\S})) {
+                # a comment on its own line
+                if (!@stack || $old == 0 || $rest =~ m{^/\*(?!.*\*/)}) { $change = 0 }
+                elsif ($comment_line == $nr - 1 && $comment_old == $old) { $new = $comment_new }
+                else { $new = $stack[-1]{content} }
+            }
+            elsif (!@stack) { $new = 0 }
+            else {
+                my $top = $stack[-1];
+                if ($rest =~ /^[\])}]/) { $new = $top->{sep} }
+                elsif ($rest =~ /^(?:[;|,]|\*?->(?![-+*\/\\^<>=~:.?@#&\$]))/) { $new = $top->{sep} }
+                elsif ($prev eq 'other' && $rest !~ /^(?::-|-->)/) { $new = $top->{content} + 2 }
+                else { $new = $top->{content} }
+            }
+            $new = $old if !$change || $nr < $from || $nr > $to;
+            $result[-1] = $new if $new != $old || ($change && $nr >= $from && $nr <= $to && $white =~ /\t/);
+        }
+        my $start = $mode eq '' ? $new : $old;    # column of the first character after the indentation
+        my $col = $start;
+        pos($rest) = 0;
+        my $pending;                              # bracket or separator that waits for the next token of this line
+        while (pos($rest) < length $rest) {
+            my $p = pos $rest;
+            if ($mode eq '/*') {
+                if ($rest =~ m{\G.*?\*/}gcs) { $mode = '' } else { next LINE }
+            }
+            elsif ($mode ne '') {
+                if ($rest =~ /\G(?:[^\\$mode]|\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|$mode$mode)*$mode/gcs) { $mode = '' } else { next LINE }
+                $prev = 'other';
+            }
+            elsif ($rest =~ /\G\s+/gc) { }
+            elsif ($rest =~ /\G%/gc) {
+                ($comment_old, $comment_new, $comment_line) =
+                    (width(substr($rest, 0, $p), $old), $col, $nr);
+                last;
+            }
+            elsif ($rest =~ m{\G/\*}gc) { ($mode, $mode_line) = ('/*', $nr) }
+            else {
+                if ($pending) {
+                    if (delete $pending->{new}) { $pending->{sep} = $pending->{open}; $pending->{first} = $col }
+                    $pending->{content} = $col;
+                    undef $pending;
+                }
+                if (!@stack) {
+                    return @result if $rest =~ /\Gend_of_file\s*\.\s*(?:%|$)/;    # the rest is not Prolog
+                    @stack = ({ type => '', content => $STEP, first => $STEP, sep => $STEP, line => $nr });
+                }
+                my $top = $stack[-1];
+                if ($rest =~ /\G0'(?:\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|''|[^\\])/gcs) { $prev = 'other' }
+                elsif ($rest =~ /\G0'\\$/gc) { $prev = 'other' }
+                elsif ($rest =~ /\G\d+'[0-9a-zA-Z]+/gc || $rest =~ /\G\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/gc
+                       || $rest =~ /\G\w+/gc) { $prev = 'other' }
+                elsif ($rest =~ /\G(['"`])/gc) { ($mode, $mode_line) = ($1, $nr) }
+                elsif ($rest =~ /\G([(\[{])/gc) {
+                    # a bracket at the end of a line: the contents are indented relative to that line
+                    push @stack, { type => $1, open => $col, sep => $start, content => $start + $STEP,
+                                   first => $start + $STEP, line => $nr, new => 1 };
+                    $pending = $stack[-1];
+                    $prev = 'open';
+                }
+                elsif ($rest =~ /\G([\])}])/gc) {
+                    die sprintf("line %d: unexpected %s\n", $nr + 1, $1)
+                        if $top->{type} eq '' || $closing{$top->{type}} ne $1;
+                    pop @stack;
+                    $prev = 'other';
+                }
+                elsif ($rest =~ /\G([,;|!])/gc) {
+                    $prev = $1 eq '!' ? 'other' : 'sep';
+                    if ($1 eq ';') { $pending = branch($top) }
+                }
+                elsif ($rest =~ /\G([-+*\/\\^<>=~:.?@#&\$]+)/gc) {
+                    my $op = $1;
+                    if ($op eq '.' && $rest =~ /\G(?=\s|%|$)/) {
+                        die sprintf("line %d: %s is not closed\n", $top->{line} + 1, $top->{type}) if @stack > 1;
+                        @stack = ();
+                        $prev = '';
+                    }
+                    elsif ($op eq '->' || $op eq '*->') { $prev = 'sep'; $pending = branch($top) }
+                    elsif (@stack == 1 && $op =~ /^(?::-|-->|\?-|==>|<=>)$/) { $prev = 'sep' }
+                    else { $prev = 'other' }
+                }
+                else { $rest =~ /\G./gcs; $prev = 'other' }
+            }
+            $col = width(substr($rest, $p, pos($rest) - $p), $col);
+        }
+    }
+    die sprintf("line %d: %s is not closed\n", $mode_line + 1, $mode) if $mode ne '';
+    die sprintf("line %d: the clause has no end\n", $stack[0]{line} + 1) if @stack;
+    return @result;
+}
+
+# ; or -> in a bracket: what follows is aligned with the next token of the line, if there is one
+sub branch {
+    my ($top) = @_;
+    return undef if $top->{type} ne '(';
+    $top->{content} = $top->{first};
+    return $top;
+}
+
+sub indent_text {
+    my ($text) = @_;
+    my @lines = split /(\r\n|\n|\r)/, $text, -1;
+    my @code = @lines[grep { $_ % 2 == 0 } 0 .. $#lines];
+    my @new = indentation(\@code, 0, $#code);
+    for my $i (0 .. $#new) {
+        next unless defined $new[$i];
+        $lines[2 * $i] =~ s/^[ \t]*/' ' x $new[$i]/e;
+    }
+    return join '', @lines;
+}
+
+# A language server with one service: document formatting
+sub serve {
+    require JSON::PP;
+    my $json = JSON::PP->new->utf8->allow_nonref;
+    my %documents;
+    my $shutdown = 0;
+    binmode STDIN;
+    binmode STDOUT;
+    $| = 1;
+    my $send = sub {
+        my $body = $json->encode({ jsonrpc => '2.0', %{ $_[0] } });
+        print 'Content-Length: ', length($body), "\r\n\r\n", $body;
+    };
+    while (1) {
+        my $length;
+        while (1) {
+            my $header = <STDIN>;
+            return unless defined $header;
+            $length = $1 if $header =~ /^Content-Length:\s*(\d+)/i;
+            last if $header =~ /^\r?\n$/;
+        }
+        next unless defined $length;
+        my $body = '';
+        while (length $body < $length) {
+            read(STDIN, $body, $length - length $body, length $body) or return;
+        }
+        my $message = eval { $json->decode($body) } or next;
+        my $method = $message->{method} or next;
+        my $p = $message->{params} || {};
+        my $uri = ref $p eq 'HASH' && $p->{textDocument} ? $p->{textDocument}{uri} : '';
+        my $result;
+        if ($method eq 'initialize') {
+            $result = {
+                capabilities => {
+                    textDocumentSync => { openClose => JSON::PP::true(), change => 1 },
+                    documentFormattingProvider => JSON::PP::true(),
+                    documentRangeFormattingProvider => JSON::PP::true(),
+                },
+                serverInfo => { name => 'prolog-indenter' },
+            };
+        }
+        elsif ($method eq 'textDocument/didOpen') { $documents{$uri} = $p->{textDocument}{text} }
+        elsif ($method eq 'textDocument/didChange') { $documents{$uri} = $p->{contentChanges}[-1]{text} }
+        elsif ($method eq 'textDocument/didClose') { delete $documents{$uri} }
+        elsif ($method =~ m{^textDocument/(?:range)?[fF]ormatting$}) {
+            $result = [];
+            my @lines = split /\r\n|\n|\r/, defined $documents{$uri} ? $documents{$uri} : '', -1;
+            my ($from, $to) = (0, $#lines);
+            if (my $range = $p->{range}) {
+                ($from, $to) = ($range->{start}{line}, $range->{end}{line});
+                $to-- if $to > $from && $range->{end}{character} == 0;
+            }
+            my @new = eval { indentation(\@lines, $from, $to) };
+            if ($@) {
+                chomp(my $reason = $@);
+                $send->({ method => 'window/showMessage',
+                          params => { type => 2, message => "The indentation was not changed: $reason" } });
+            }
+            for my $i (0 .. $#new) {
+                next unless defined $new[$i];
+                my ($white) = $lines[$i] =~ /^([ \t]*)/;
+                push @$result, {
+                    range => { start => { line => $i, character => 0 }, end => { line => $i, character => length $white } },
+                    newText => ' ' x $new[$i],
+                };
+            }
+        }
+        elsif ($method eq 'shutdown') { $shutdown = 1 }
+        elsif ($method eq 'exit') { exit($shutdown ? 0 : 1) }
+        elsif (exists $message->{id}) {
+            $send->({ id => $message->{id}, error => { code => -32601, message => "$method is not supported" } });
+            next;
+        }
+        $send->({ id => $message->{id}, result => $result }) if exists $message->{id};
+    }
+}
+
+unless (caller) {
+    if (@ARGV == 1 && $ARGV[0] eq '--lsp') { serve() }
+    elsif (@ARGV == 1) {
+        open my $in, '<:raw', $ARGV[0] or die "Cannot open $ARGV[0]: $!\n";
+        my $text = do { local $/; <$in> };
+        my $utf8 = utf8::decode($text);
+        my $result = eval { indent_text(defined $text ? $text : '') };
+        if ($@) { print STDERR "$ARGV[0]: $@"; exit 1 }
+        utf8::encode($result) if $utf8;
+        binmode STDOUT;
+        print $result;
+    }
+    else { die "Usage: prolog-indenter FILE.pl | --lsp\n" }
+}
+1;
