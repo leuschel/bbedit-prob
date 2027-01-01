@@ -1,12 +1,16 @@
 #!/bin/bash
-# Load the front BBEdit document with SICStus Prolog and show the problems in a BBEdit results window.
+# Load the front BBEdit document with SICStus Prolog and show the problems in a BBEdit results window,
+# or run its PlUnit tests and show those that fail.
 # Loading executes the directives of the file and of the files it uses.
 #
-# Outside of BBEdit: sicstus_check.sh FILE prints the problems as file:line:column: kind: message
+# Outside of BBEdit: sicstus_check.sh FILE [check|tests] prints the problems as file:line:column: kind: message
 # Set SICSTUS to use a specific version; by default it is the one in the PATH of your login shell.
 
+MODE="check"                             # replaced by "make install"
+MODE="${2:-$MODE}"
 FILE="${1:-$BB_DOC_PATH}"
 TIMEOUT="${SICSTUS_CHECK_TIMEOUT:-60}"   # seconds
+[ "$MODE" = tests ] && TIMEOUT="${SICSTUS_TEST_TIMEOUT:-300}"
 
 fail() {
     if [ -n "$BB_DOC_NAME" ]; then
@@ -85,6 +89,98 @@ PROLOG
     limited "$SICSTUS" --noinfo --nologo -l "$PATHS" -l "$TMP/paths.pl" --goal "bbedit_paths:save,halt." \
         -a "$TMP/init.pl" >/dev/null 2>&1
     [ -s "$TMP/init.pl" ] && SPXREF_INIT=(-i "$TMP/init.pl")
+fi
+
+show_results() {
+    BBRESULTS=$(command -v bbresults || echo /Applications/BBEdit.app/Contents/Helpers/bbresults)
+    printf '%s\n' "$1" | "$BBRESULTS" --pattern gcc
+}
+show_message() {
+    osascript - "$1" >/dev/null <<'OSA'
+on run argv
+    tell application "BBEdit" to display dialog (item 1 of argv) with title "SICStus Prolog" buttons {"OK"} default button 1 giving up after 3
+end run
+OSA
+}
+
+if [ "$MODE" = tests ]; then
+    # the tests are in the document or in a file with a similar name
+    has_tests() { grep -qE '^[[:space:]]*:-[[:space:]]*begin_tests\(' "$1" 2>/dev/null; }
+    TESTS="$FILE"
+    if ! has_tests "$FILE"; then
+        NAME="${BASE%.*}"
+        TESTS=
+        for f in "$NAME.plt" "${NAME}_test.pl" "${NAME}_tests.pl" "test_$NAME.pl" "${NAME}_test.plt" "${NAME}_tests.plt"; do
+            has_tests "$f" && { TESTS="$(pwd -P)/$f"; break; }
+        done
+        [ -n "$TESTS" ] || fail "$BASE has no PlUnit tests, and there is no file $NAME.plt, ${NAME}_test.pl, ${NAME}_tests.pl or test_$NAME.pl with tests."
+        MAIN="$TESTS"
+    fi
+    # What has to be done before the tests: the directives in the first file .prolog_tests.pl in the folder of the document
+    # or a folder above it; the tests of ProB need startup_prob and some also prob_cli
+    SETUP=
+    D="$(pwd -P)"
+    while :; do
+        [ -f "$D/.prolog_tests.pl" ] && { SETUP="$D/.prolog_tests.pl"; break; }
+        [ "$D" = / ] && break
+        D="$(dirname "$D")"
+    done
+    if [ -z "$SETUP" ] && [ "${PATHS##*/}" = pathes.pl ] && [ -f "${PATHS%/*}/prob_startup.pl" ]; then
+        SETUP="$TMP/prob.pl"
+        echo ":- use_module(probsrc(prob_startup), [])." >"$SETUP"
+        grep -q prob_cli "$TESTS" && echo ":- use_module(probsrc(prob_cli), [])." >>"$SETUP"    # takes some time
+    fi
+    cat >"$TMP/bbedit_tests.pl" <<'PROLOG'
+:- module(bbedit_tests, []).
+:- use_module(library(plunit), []).
+run :-
+    prolog_flag(argv, [Main|Units]),
+    on_exception(E, load_files(user:Main), print_message(error, E)),
+    ( predicate_property(prob_startup:startup_prob, _) -> prob_startup:startup_prob ; true ),
+    format(user_error, '~n@@loaded~n', []),
+    on_exception(E2, plunit:run_tests(Units, [passed(P),failed(F),skipped(S)]), (print_message(error, E2), fail)),
+    format(user_error, '~n@@tests ~w ~w ~w~n', [P,F,S]).
+PROLOG
+    # only the units of this file, not those of the files it uses
+    UNITS=()
+    while IFS= read -r unit; do UNITS+=("$unit"); done < <(perl -0777 -ne '
+        s{/\*.*?\*/}{}gs; my %seen;
+        while (/^\s*:-\s*begin_tests\(\s*(\x27[^\x27\n]+\x27|\w+)/gm) { (my $u = $1) =~ s/\x27//g; print "$u\n" unless $seen{$u}++ }' "$TESTS")
+    OUTPUT=$(limited "$SICSTUS" --noinfo --nologo ${PATHS:+-l "$PATHS"} ${SETUP:+-l "$SETUP"} -l "$TMP/bbedit_tests.pl" \
+        --goal "(bbedit_tests:run;true),halt." -a "$MAIN" "${UNITS[@]}" 2>&1)
+    STATUS=$?
+    # A test that fails gives a block of lines: ! FILE:LINE: followed by the reason. Other messages are only shown if they
+    # are printed while loading the file, as tests can print messages, too.
+    RESULTS=$(printf '%s\n' "$OUTPUT" | DOC="$TESTS" perl -ne '
+        BEGIN { open(my $h, "<", $ENV{DOC}); while (<$h>) { $unit{$1} = $. if /^\s*:-\s*begin_tests\(\s*\x27?([^\x27,()\s]+)/ } }
+        sub show { my $m = join " ", @msg; $m =~ s/\s+/ /g; $m =~ s/^ //; $m = substr($m, 0, 500) . "..." if length $m > 500;
+            print(($at || "$ENV{DOC}:1"), ":1: error: $m\n") if @msg; @msg = (); undef $at }
+        s/\e\[[0-9;]*m//g;
+        if (/^\@\@/) { show(); $loaded = 1 if /^\@\@loaded/ }
+        elsif (/^! (\/.*:\d+):\s*$/) { show(); $at = $1 }
+        elsif (/^! PL-Unit: unit ([^\s:]+)/) { my $u = $1; show(); $at = "$ENV{DOC}:" . ($unit{$u} || 1); push @msg, /^! (.*)/ }
+        elsif (/^! Approximate lines: (\d+)-\d+, file: \x27(.*)\x27/) { $at ||= "$2:$1" if @msg; show() }
+        elsif (/^! ?(.*?)\s*$/) { push @msg, $1 if $1 ne "" && ($at || !$loaded) }
+        else { show() }
+        END { show() }')
+    SUMMARY=$(printf '%s\n' "$OUTPUT" | perl -ne 'print "$1 passed, $2 failed" . ($3 ? ", $3 skipped" : "") if /^\@\@tests (\d+) (\d+) (\d+)/')
+    if [ -z "$SUMMARY" ]; then
+        if [ $STATUS -eq 142 ]; then REASON="the tests took more than $TIMEOUT seconds"
+        else REASON="SICStus stopped before all tests were run (exit code $STATUS)"; fi
+        RESULTS="$TESTS:1:1: error: $REASON${RESULTS:+
+$RESULTS}"
+    fi
+    if [ -n "$1" ]; then
+        [ -z "$RESULTS" ] || printf '%s\n' "$RESULTS"
+        [ -z "$SUMMARY" ] || echo "${TESTS##*/}: $SUMMARY" >&2
+        [ -z "$RESULTS" ]; exit
+    elif [ -n "$RESULTS" ]; then
+        show_results "${SUMMARY:+$TESTS:1:1: note: $SUMMARY
+}$RESULTS"
+    else
+        show_message "${TESTS##*/}: $SUMMARY"
+    fi
+    exit 0
 fi
 
 # spxref finds calls of undefined predicates without loading the file, but also reports some that are fine.
@@ -226,12 +322,7 @@ fi
 if [ -n "$1" ]; then
     [ -z "$RESULTS" ] || printf '%s\n' "$RESULTS"
 elif [ -n "$RESULTS" ]; then
-    BBRESULTS=$(command -v bbresults || echo /Applications/BBEdit.app/Contents/Helpers/bbresults)
-    printf '%s\n' "$RESULTS" | "$BBRESULTS" --pattern gcc
+    show_results "$RESULTS"
 else
-    osascript - "No problems found in ${FILE##*/}${OTHERS:+ ($OTHERS warnings in other files)}" >/dev/null <<'OSA'
-on run argv
-    tell application "BBEdit" to display dialog (item 1 of argv) with title "SICStus Prolog" buttons {"OK"} default button 1 giving up after 3
-end run
-OSA
+    show_message "No problems found in ${FILE##*/}${OTHERS:+ ($OTHERS warnings in other files)}"
 fi

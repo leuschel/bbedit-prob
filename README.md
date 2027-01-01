@@ -55,13 +55,17 @@ Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `s
   clauses of a predicate give one entry
 * Script **Check with SICStus**: list syntax errors, warnings (singleton variables, clauses that are not together, ...),
   failing directives, and calls and exports of undefined predicates
+* Script **Run Prolog Tests**: run the PlUnit tests of the document and list those that fail
 * Script **Update Prolog Tags**: write a `tags` file for Search > Find Definition
 * Text > **Reformat Document** and **Reformat Selection**: indent the clauses
 * Go > **Named Symbol**: list the predicates and grammar rules of the document with their arity
 * **Show Symbol Help**: show the head of the first clause of a predicate, the comment directly above it and its position
-* While you edit, brackets, quotes and comments that are not closed and clauses without a full stop are marked
+* **Find References to Selected Symbol**: list the calls and declarations of a predicate in all files of the project
+* Completion of predicates with their arguments, and of the variables of the clause
+* While you edit, brackets, quotes and comments that are not closed, clauses without a full stop and variables that occur
+  only once in a clause (singleton variables) are marked
 
-The two scripts are in the submenu Prolog of the Scripts menu.
+The three scripts are in the submenu Prolog of the Scripts menu.
 
 The check saves the document and loads it with SICStus Prolog, i.e., **the directives of the file and of all files it
 uses are executed**. It stops after 60 seconds. Warnings in other files are not shown, errors are.
@@ -73,6 +77,13 @@ ProB comes with `src/pathes.pl`; for other projects, put your `user:file_search_
 
 SICStus is taken from the PATH of your login shell, otherwise the newest `/usr/local/sicstus4.*` is used.
 In the Terminal: `scripts/sicstus_check.sh FILE.pl`; there you can also set `SICSTUS` and `SICSTUS_CHECK_TIMEOUT`.
+
+**Run Prolog Tests** saves the document, loads it like **Check with SICStus** and runs its test units. If the document has
+no tests, they are taken from a file with a similar name in the same folder: for `M.pl` this is `M.plt`, `M_test.pl`,
+`M_tests.pl` or `test_M.pl`. The tests are stopped after 5 minutes. If something has to be done before the tests, put the
+directives in a file `.prolog_tests.pl` in the folder of the document or a folder above it. For the sources of ProB,
+`startup_prob` is called, and `prob_cli` is loaded if the test file mentions it, which takes some seconds.
+In the Terminal: `scripts/sicstus_check.sh FILE.pl tests`; there you can also set `SICSTUS_TEST_TIMEOUT`.
 
 **Update Prolog Tags** finds the predicates, grammar rules and dynamic declarations of all Prolog files in the git
 repository of the front document (or in its folder, if it is not in a repository) and writes them to the file `tags` at
@@ -88,18 +99,31 @@ clauses of the file (otherwise by 4 spaces), arguments and goals in brackets are
 and closing brackets at the beginning of a line with the opening bracket. Comments starting in the first column, comments
 between clauses, block comments and text in quotes are kept. If a bracket or quote is not closed, nothing is changed.
 
-The number of problems is shown by the coloured dot next to the function popup in the navigation bar. Only the first
-problem of a file is shown, and a green dot does not mean that there are no other errors: use **Check with SICStus** to find
-them. As in SICStus, a line break in quotes needs a `\` before it. Files with more than 5 million characters are not checked.
+The number of problems is shown by the coloured dot next to the function popup in the navigation bar. Of brackets, quotes and
+full stops only the first problem of a file is shown, and a green dot does not mean that there are no other errors: use
+**Check with SICStus** to find them. As in SICStus, a line break in quotes needs a `\` before it, and variables starting with
+`_` are not reported as singletons; the directives `:- set_prolog_flag(single_var_warnings, off)` and
+`:- style_check(-singleton)` are respected. Files with more than 5 million characters are not checked.
+
+**Find References to Selected Symbol** searches the Prolog files of the git repository of the document (or of the folder with
+the file `tags`, or else of the folder of the document) for the predicate with this name and number of arguments. This takes a few
+seconds for a project like ProB. Goals in arguments of built-in predicates such as `findall/3`, of `maplist/3` etc. and of
+predicates with a `meta_predicate` declaration are found; terms that are only data are not listed. If another module
+has a predicate with the same name, its uses are left out if the import directives make this clear. Goals that are constructed at
+runtime are not found. In the Terminal: `scripts/prolog-indenter --references NAME/ARITY FILE.pl`
+
+**Completion** offers the predicates of the document, of the files it loads, of SICStus (from its manual) and of the
+rest of the project, in this order. Predicates of other files are taken from the file `tags`. In import and export lists,
+`Name/Arity` is inserted.
 
 **Show Symbol Help** first looks for a predicate with this name and number of arguments in the document, and then in the
 files it loads, which are found with the file `tags` written by **Update Prolog Tags**. Help for built-in predicates and
 libraries is taken from the manual that comes with SICStus (the newest `/usr/local/sicstus4.*`). If all this fails, the
 predicate is looked up in the other files of the project.
 
-The last four features are provided by the small language server `scripts/prolog-indenter`, which needs nothing but the
+The features after the scripts are provided by the small language server `scripts/prolog-indenter`, which needs nothing but the
 Perl of macOS. In the Terminal, `scripts/prolog-indenter FILE.pl` prints the indented file (`PROLOG_INDENT` sets the
-indentation of the bodies), `--symbols FILE.pl` the predicates and `--check FILE.pl` the first problem.
+indentation of the bodies), `--symbols FILE.pl` the predicates and `--check FILE.pl` the problems.
 
 BBEdit treats `.pl` files as Perl by default. To use the Prolog module for them, choose Prolog for the suffix `pl` in
 the Languages settings of BBEdit.

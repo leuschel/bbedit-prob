@@ -42,7 +42,8 @@ install:
 	sed 's/^MODE="[a-z]*"/MODE="visb"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show VisB with ProB.sh"
 	sed "s/^my .MODE = .*/my \$$MODE = 'unicode';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/Convert to Unicode.pl"
 	sed "s/^my .MODE = .*/my \$$MODE = 'ascii';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/Convert to ASCII.pl"
-	cp scripts/sicstus_check.sh "$(BBSCRIPTS)/Prolog/Check with SICStus.sh"
+	sed 's/^MODE="[a-z]*"/MODE="check"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Check with SICStus.sh"
+	sed 's/^MODE="[a-z]*"/MODE="tests"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Run Prolog Tests.sh"
 	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Prolog/Update Prolog Tags.sh"
 	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/ProB/*.pl "$(BBSCRIPTS)"/Prolog/*.sh
 	# earlier versions put the scripts directly into the Scripts menu

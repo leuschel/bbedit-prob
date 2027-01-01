@@ -3,10 +3,14 @@
 # and everything else within a line stay as they are.
 #
 #   prolog-indenter FILE.pl                print the indented file (the file itself is not changed)
-#   prolog-indenter --check FILE.pl        print the first bracket, quote or clause that is not closed
+#   prolog-indenter --check FILE.pl        print the first bracket, quote or clause that is not closed, and the variables
+#                                          that occur only once in a clause
 #   prolog-indenter --symbols FILE.pl      print the predicates with their lines
+#   prolog-indenter --references NAME/ARITY FILE.pl
+#                                          print where the predicate, as seen in FILE.pl, is used in the project
 #   prolog-indenter --lsp                  language server for BBEdit: Text > Reformat Document / Reformat Selection,
-#                                          Go > Named Symbol, Show Symbol Help and the problems above
+#                                          Go > Named Symbol, Show Symbol Help, Find References to Selected Symbol,
+#                                          completion and the problems above
 use strict;
 use warnings;
 
@@ -35,7 +39,7 @@ sub width {
 
 # Arguments: reference to a list of lines without line break, first and last line to change (from 0).
 # Returns a list with the new indentation of each line (undef = unchanged). Dies for unbalanced brackets or quotes
-# with { line, start, end, message }. If $info is given, it gets the list "clauses". Positions count from 0 and refer to the
+# with { line, start, end, message }. If $info is given, it gets the list "clauses" with the variables of each clause. Positions count from 0 and refer to the
 # original text. The numbers of the lines that end within quotes are added to the hash $quoted.
 sub indentation {
     my ($lines, $from, $to, $info, $quoted) = @_;
@@ -141,8 +145,12 @@ sub indentation {
                 $operator = 0 unless $symbol;
                 if ($rest =~ /\G0'(?:\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|''|[^\\])/gcs) { $prev = 'other' }
                 elsif ($rest =~ /\G0'\\$/gc) { $prev = 'other' }
-                elsif ($rest =~ /\G\d+'[0-9a-zA-Z]+/gc || $rest =~ /\G\d+(?:\.\d+)?(?:[eE][-+]?\d+)?/gc
-                       || $rest =~ /\G\w+/gc) { $prev = 'other' }
+                elsif ($rest =~ /\G\d+'[0-9a-zA-Z]+/gc || $rest =~ /\G\d+(?:\.\d+)?(?:[eE][-+]?\d+|Inf|Nan)?/gc) { $prev = 'other' }
+                elsif ($rest =~ /\G(\w+)/gc) {
+                    $prev = 'other';
+                    my $word = $1;
+                    push @{ $clause->{variables}{$word} }, [$nr, $offset + $p, $offset + pos $rest] if $info && $word =~ /^[\p{Lu}\p{Lt}_]/;
+                }
                 elsif ($rest =~ /\G(['"`])/gc) { ($mode, $mode_line, $mode_pos) = ($1, $nr, $offset + $p) }
                 elsif ($rest =~ /\G([(\[{])/gc) {
                     # a bracket at the end of a line: the contents are indented relative to that line
@@ -206,19 +214,10 @@ sub describe {
     return ref $problem ? sprintf('line %d: %s', $problem->{line} + 1, $problem->{message}) : $problem;
 }
 
-# The first problem or undef
-sub first_problem {
+# All clauses and the first problem (or undef). After a problem the analysis continues with the next clause in the first column.
+sub clauses {
     my ($lines) = @_;
-    my $info = { clauses => [] };
-    eval { indentation($lines, 0, -1, $info); 1 } or return $@;
-    return undef;
-}
-
-# The predicates: consecutive clauses give one entry, as do further clauses at another place.
-# After a problem the predicates are still listed: the analysis continues with the next clause in the first column.
-sub predicates {
-    my ($lines) = @_;
-    my (@result, %known, @declared);
+    my (@result, $first_problem);
     my $first = 0;
     my @rest = @$lines;
     while (1) {
@@ -226,15 +225,12 @@ sub predicates {
         my $ok = eval { indentation(\@rest, 0, -1, $info); 1 };
         my $problem = $@;
         for my $c (@{ $info->{clauses} }) {
-            $_ += $first for @$c{qw(line end_line)};
-            if ($c->{directive}) { push @declared, $c if join("\n", @$lines[$c->{line} .. $c->{end_line}]) =~ /^\s*:-\s*(?:dynamic|multifile|discontiguous)\b/ }
-            next unless defined $c->{kind};
-            $c->{name} =~ s/^'(.*)'$/$1/;
-            $c->{id} = "$c->{name}$c->{kind}$c->{arity}";
-            if (@result && $result[-1]{id} eq $c->{id}) { @{ $result[-1] }{qw(end_line end)} = @$c{qw(end_line end)} }
-            elsif (!$known{ $c->{id} }++) { push @result, $c }
+            $_ += $first for @$c{qw(line end_line)}, map { map { $_->[0] } @$_ } values %{ $c->{variables} || {} };
+            push @result, $c;
         }
-        last if $ok || !ref $problem;
+        last if $ok;
+        $first_problem ||= $problem;    # $first is still 0
+        last if !ref $problem;
         my $next = @{ $info->{clauses} } ? $info->{clauses}[-1]{end_line} - $first + 1 : 0;
         $next = $problem->{line} if $problem->{line} > $next;
         $next++;
@@ -242,6 +238,48 @@ sub predicates {
         last if $next > $#rest;
         splice @rest, 0, $next;
         $first += $next;
+    }
+    return (\@result, $first_problem);
+}
+
+# The variables that occur only once in a clause as problems; as in SICStus, names starting with _ are not reported.
+sub singletons {
+    my ($lines, $clauses) = @_;
+    my @result;
+    my $active = 1;
+    for my $c (@$clauses) {
+        if ($c->{directive}) {
+            my $text = join "\n", @$lines[$c->{line} .. $c->{end_line}];
+            $active = $1 eq 'on' if $text =~ /\bsingle_var_warnings\s*,\s*(on|off)\b/;
+            $active = $1 eq '+' if $text =~ /\bstyle_check\(\s*([-+])\s*singleton/;
+        }
+        next if !$active;
+        while (my ($name, $places) = each %{ $c->{variables} || {} }) {
+            next if @$places > 1 || $name =~ /^_/;
+            push @result, { %{ problem(@{ $places->[0] }, "$name occurs only once in this clause (singleton variable)") }, warning => 1 };
+        }
+    }
+    return sort { $a->{line} <=> $b->{line} || $a->{start} <=> $b->{start} } @result;
+}
+
+# The first bracket, quote or clause that is not closed, and the singleton variables
+sub problems {
+    my ($lines) = @_;
+    my ($clauses, $problem) = clauses($lines);
+    return (ref $problem ? $problem : (), singletons($lines, $clauses));
+}
+
+# The predicates: consecutive clauses give one entry, as do further clauses at another place.
+sub predicates {
+    my ($lines) = @_;
+    my (@result, %known, @declared);
+    for my $c (@{ (clauses($lines))[0] }) {
+        if ($c->{directive}) { push @declared, $c if join("\n", @$lines[$c->{line} .. $c->{end_line}]) =~ /^\s*:-\s*(?:dynamic|multifile|discontiguous)\b/ }
+        next unless defined $c->{kind};
+        $c->{name} =~ s/^'(.*)'$/$1/;
+        $c->{id} = "$c->{name}$c->{kind}$c->{arity}";
+        if (@result && $result[-1]{id} eq $c->{id}) { @{ $result[-1] }{qw(end_line end)} = @$c{qw(end_line end)} }
+        elsif (!$known{ $c->{id} }++) { push @result, $c }
     }
     for my $d (@declared) {
         my $start = $d->{start} + 2;
@@ -452,10 +490,8 @@ sub help {
     }
     return (join("\n---\n", @found), $start, $end) if @found;
 
-    my $directives = join "\n", @$lines;
-    my @loads = $directives =~ /^\s*:-\s*((?:use_module|ensure_loaded|include|load_files|\[)(?:%.*|'[^'\n]*'|[^.%']|\.(?!\s|$))*)/gm;
-    s/%.*//g for @loads;
-    $directives = join "\n", @loads;
+    my @loads = loads(\join "\n", @$lines);
+    my $directives = join "\n", @loads;
     my ($folder, $tags, @entries) = ($file, 0);
     while (!$tags && $folder =~ s{/[^/]*$}{} && $folder ne '') {
         next if !-f "$folder/tags";
@@ -472,15 +508,7 @@ sub help {
             next if defined $n && !$matches->($n, $kind eq 'g');
             $pattern =~ s{\\([\\/])}{$1}g;
             # 3: imported by name, 2: the file is loaded, 1: another module, 0: a file that is not a module
-            my ($base) = $path =~ m{([^/]*?)(?:\.\w+)?$};
-            my $score = $module eq 'user' ? 0 : 1;
-            for my $load (@loads) {
-                next if $load !~ /^\W*\w*\W*(?:\w+\()?[^,]*?(?<!\w)\Q$base\E(?!\w)/;
-                my $list = $load =~ /,\s*\[(.*)\]/s ? $1 : undef;
-                my $this = defined $list && $list !~ /(?<!\w)'?\Q$name\E'?\s*\/\// && $list !~ /(?<!\w)'?\Q$name\E'?\s*\// ? 1
-                         : defined $list ? 3 : 2;
-                $score = $this if $this > $score;
-            }
+            my $score = imported(\@loads, $path, $name) || ($module eq 'user' ? 0 : 1);
             push @entries, { path => $path, pattern => $pattern, score => $score,
                              id => defined $n ? "$name/" . ($kind eq 'g' ? '/' : '') . $n : $name };
         }
@@ -505,6 +533,460 @@ sub help {
     return (join("\n---\n", @found), $start, $end);
 }
 
+# The folder of the project a file belongs to: the one with a file tags, the git repository or the folder of the file
+sub project {
+    my ($file) = @_;
+    (my $own = $file) =~ s{/[^/]*$}{} or return;
+    for (my $folder = $own; $folder ne ''; $folder =~ s{/[^/]*$}{} or last) {
+        return $folder if -f "$folder/tags" || -e "$folder/.git";
+    }
+    return $own;
+}
+
+# The Prolog files of a folder; in a git repository only those that are not ignored
+sub prolog_files {
+    my ($folder) = @_;
+    my @patterns = ('*.pl', '*.pro', '*.plt');
+    my $read = sub {
+        open my $in, '-|', @_ or return;
+        local $/ = "\0";
+        chomp(my @files = <$in>);
+        return @files;
+    };
+    my @files = map { "$folder/$_" }
+        $read->('/bin/sh', '-c', 'exec git -C "$0" ls-files -z --cached --others --exclude-standard -- "$@" 2>/dev/null', $folder, @patterns);
+    @files = $read->('/usr/bin/find', $folder, '-maxdepth', 8, '-name', '.?*', '-prune', '-o', '-type', 'f', '(', '-name', '*.pl', '-o',
+                     '-name', '*.pro', '-o', '-name', '*.plt', ')', '-print0') if !@files;
+    my %seen;
+    return grep { !$seen{$_}++ } @files;
+}
+
+my $COMMENT = qr{%[^\n]*|/\*.*?(?:\*/|\z)}s;
+my $ESCAPE  = qr{\\(?:x[0-9a-fA-F]+\\|[0-7]+\\|.)}s;
+my $QUOTED  = qr{"(?:[^"\\]|$ESCAPE)*+(?:"|\z)|`(?:[^`\\]|$ESCAPE)*+(?:`|\z)}s;
+my $ATOM    = qr{'(?:[^'\\]|''|$ESCAPE)*+(?:'|\z)}s;
+my $NUMBER  = qr{0'(?:\\x[0-9a-fA-F]+\\|\\[0-7]+\\|\\.|''|[^\\])|\d+'[0-9a-zA-Z]+|\d+(?:\.\d+)?(?:[eE][-+]?\d+|Inf|Nan)?\w*}s;
+my $W       = qr{[\w\x80-\xff]};
+my $SYMBOL  = qr{[-+*/\\^<>=~:.?@\#&\$]};
+
+# The number of arguments of the brackets that open at the position
+sub count_arguments {
+    my ($text, $position) = @_;
+    my ($depth, $n) = (0, 1);
+    pos($$text) = $position;
+    while ($$text =~ /\G(?:$COMMENT|$QUOTED|$ATOM|$NUMBER|$W+|([(\[{])|([)\]}])|(,)|(?<!$SYMBOL)\.(?=[\s%]|\z)(*COMMIT)(*FAIL)|[^\w\x80-\xff'"`%(){}\[\],])/gcs) {
+        if (defined $1) { $depth++ }
+        elsif (defined $2) { return $n if --$depth == 0 }
+        elsif (defined $3) { $n++ if $depth == 1 }
+    }
+    return $n;
+}
+
+# Arguments of built-in and library predicates that are goals: the number of arguments that are added when they are called,
+# ^ for goals after Variable^, and 'n-1' etc. for what depends on the number n of all arguments
+my %META = (
+    (map { $_ => { 1 => 0 } } qw(call_cleanup once ignore forall if when freeze time_out call_residue call_residue_vars catch on_exception
+        call_det assert asserta assertz retract retractall clause initialization undo elif predicate_property setup_call_cleanup
+        abolish with_output_to_codes prolog_listen time findnsols countall)),
+    (map { $_ => { 2 => '^' } } qw(findall bagof setof)),
+    (map { $_ => { 1 => 'n-1' } } qw(call maplist foldl some scanlist convlist somechk map_product aggregate_all_)),
+    (map { $_ => { 1 => 'n-2' } } qw(include exclude)),
+    partition => { 1 => 'n-3' }, max_member => { 1 => 2 }, min_member => { 1 => 2 }, predsort => { 1 => 3 }, samsort => { 1 => 2 },
+);
+$META{$_}{2} = 0 for qw(call_cleanup forall if freeze when setup_call_cleanup clause);
+$META{$_}{3} = 0 for qw(if catch on_exception setup_call_cleanup);
+delete $META{freeze}{1};
+delete $META{when}{1};
+delete $META{on_exception}{1};
+@{ $META{on_exception} }{2, 3} = (0, 0);
+$META{findnsols} = { 3 => '^' };
+
+# The arguments given by the directives meta_predicate of a text: Name/Arity => { argument => added arguments }
+sub meta_predicates {
+    my ($text, $meta) = @_;
+    pos($$text) = undef;
+    while ($$text =~ /^\s*:-\s*meta_predicate\b((?:$COMMENT|[^.%])*)\./gm) {
+        my $list = $1;
+        $list =~ s/$COMMENT//g;
+        while ($list =~ /(\p{Ll}\w*)\(([^()]*(?:\(\/\/\)[^()]*)*)\)/g) {
+            my ($name, @arguments) = ($1, split /,/, $2);
+            my %goals;
+            for my $i (1 .. @arguments) {
+                my $a = $arguments[$i - 1];
+                $a =~ s/[\s()]//g;
+                $goals{$i} = $a if $a =~ /^(?:\d+|\^|\/\/)$/;
+            }
+            $meta->{"$name/" . @arguments} = \%goals;
+        }
+    }
+}
+
+# Where predicates are defined, called and declared in a text: a list of [position, length, name, arity, kind, module],
+# kind is definition, call or declaration (Name/Arity in a directive). Grammar rules have two additional arguments.
+# If a name is given, only predicates with this name are returned. The text consists of bytes: this is much faster.
+sub occurrences {
+    my ($text, $wanted, $meta) = @_;
+    my @result;
+    my @stack;             # open brackets: goal = added arguments if it contains goals, otherwise undef
+    my ($start, $clause);  # a goal can start here; in the head of a clause
+    my $grammar = 0;
+    my $first;             # number of the results before the clause
+    my $module;
+    my $reset = sub { @stack = ({ goal => 0 }); ($start, $clause, $grammar, $first, $module) = (1, 'head', 0, scalar @result, undef) };
+    my $argument = sub {   # the next argument of a predicate starts
+        my ($frame) = @_;
+        my $goal = $frame->{goals} ? $frame->{goals}{ $frame->{n} } : undef;
+        if (defined $goal) {
+            $goal = $frame->{arity} - $1 if $goal =~ /^n-(\d)$/;
+            $goal = $goal eq '^' ? 0 : $goal eq '//' ? 2 : $goal;
+            $goal += 2 if $frame->{grammar} && $frame->{name} eq 'call';
+        }
+        $frame->{goal} = $goal;
+        $frame->{dcg} = $frame->{goals} && ($frame->{goals}{ $frame->{n} } || '') eq '//';
+        $start = defined $goal;
+        undef $module;
+    };
+    $reset->();
+    pos($$text) = $$text =~ /\A#![^\n]*/ ? $+[0] : 0;
+    my $length = length $$text;
+    while (pos($$text) < $length) {
+        next if $$text =~ /\G(?:\s+|$COMMENT)/gc;
+        my $position = pos $$text;
+        my $top = $stack[-1];
+        if ($$text =~ /\G(?:($ATOM)|([a-z]$W*))/gc) {
+            my $name = defined $2 ? $2 : substr($1, 1, -1);
+            my $end = pos $$text;
+            my $open = substr($$text, $end, 1) eq '(';
+            last if @stack == 1 && $clause eq 'head' && $name eq 'end_of_file' && $$text =~ /\G\s*\./gc;
+            if (!$open && $$text =~ /\G\s*(\/\/?)\s*(\d+)(?!\w)/gc) {
+                push @result, [$position, $end - $position, $name, $2 + ($1 eq '//' ? 2 : 0), 'declaration', $module]
+                    if $clause eq 'directive' && (!defined $wanted || $name eq $wanted);
+                $start = 0;
+                next;
+            }
+            if ($start && !$open && $$text =~ /\G\s*:(?!$SYMBOL)/gc) { $module = $name; next }
+            if ($start && !$open && $clause eq 'directive' && @stack == 1
+                && $name =~ /^(?:dynamic|multifile|discontiguous|volatile|block|mode|meta_predicate|public|initialization)$/) { next }
+            my $goals = $start && $open ? $META{$name} : undef;
+            my $n = 0;
+            my $known = !defined $wanted || $name eq $wanted;
+            $n = count_arguments($text, $end) if $open && ($goals || ($start && ($known || $meta->{"\0$name"})));
+            $goals = $meta->{"$name/$n"} if $start && $open && $meta->{"$name/$n"};
+            push @result, [$position, $end - $position, $name, $n + $top->{goal}, $clause eq 'head' ? 'definition' : 'call', $module, $open, $top->{dcg}]
+                if $start && $known;
+            pos($$text) = $end;
+            if ($open) {
+                pos($$text)++;
+                push @stack, { name => $name, arity => $n, n => 1, goals => $goals, grammar => $top->{dcg}, call => $start && $known ? $#result : undef };
+                $argument->($stack[-1]);
+            }
+            else { data($text, \@result) if $start && $known; $start = 0 }
+            undef $module;
+        }
+        elsif ($$text =~ /\G([(\[{])/gc) {
+            my $goal = !$start || $1 eq '[' ? undef : $1 eq '{' ? ($top->{dcg} ? 0 : undef) : $top->{goal};
+            push @stack, { goal => $goal, dcg => $1 eq '(' && $top->{dcg} };
+            $start = defined $goal;
+        }
+        elsif ($$text =~ /\G[)\]}]/gc) {
+            pop @stack if @stack > 1;
+            data($text, \@result) if defined $top->{call} && $top->{call} == $#result;
+            $result[$top->{call}] = undef if defined $top->{call} && $top->{call} < $#result && operand($text);
+            $start = 0;
+        }
+        elsif ($$text =~ /\G,/gc) {
+            if ($top->{n}) { $top->{n}++; $argument->($top) } else { $start = defined $top->{goal} }
+            undef $module;
+        }
+        elsif ($$text =~ /\G[;|]/gc) { $start = defined $top->{goal} }
+        elsif ($$text =~ /\G(?:$QUOTED|$NUMBER|$W+|!)/gc) {
+            # a module may be a variable
+            $start = 0 unless $start && $$text =~ /\G\s*(?:\^|:(?!$SYMBOL))/gc;
+        }
+        elsif ($$text =~ /\G($SYMBOL+)/gc) {
+            my $op = $1;
+            if ($op eq '.' && $$text =~ /\G(?=[\s%]|\z)/) { @result = grep { defined } @result; $reset->() }
+            elsif ($op eq ':-' || $op eq '-->' || $op eq '?-') {
+                if (@stack == 1 && $clause eq 'head') {
+                    $clause = $position == $length || $start ? 'directive' : 'body';
+                    if ($op eq '-->') {
+                        $grammar = 1;
+                        defined $_ && ($_->[3] += 2) for @result[$first .. $#result];
+                        @{ $stack[0] }{qw(goal dcg)} = (2, 1);
+                    }
+                }
+                $start = defined $top->{goal};
+            }
+            elsif ($op =~ /^(?:->|\*->|\\\+)$/) { $start = defined $top->{goal} }
+            else { $start = 0 }
+        }
+        else { $$text =~ /\G./gcs; $start = 0 }
+    }
+    return grep { defined } @result;
+}
+
+# Is the text before the position an operand of an operator such as = ?
+sub operand {
+    my ($text) = @_;
+    my $position = pos $$text;
+    1 while $$text =~ /\G(?:\s+|$COMMENT)/gc;
+    my $result = $$text =~ /\G(?:(?!(?:->|\*->|:-|-->)(?!$SYMBOL)|\.(?:[\s%]|\z))$SYMBOL|(?:is|mod|rem|in|ins)\b)/ ? 1 : 0;
+    pos($$text) = $position;
+    return $result;
+}
+
+# Remove the last result if it turns out to be data
+sub data { my ($text, $result) = @_; pop @$result if @$result && operand($text) }
+
+# The directives of a text that load files
+sub loads {
+    my ($text) = @_;
+    pos($$text) = undef;
+    my @loads = $$text =~ /^\s*:-\s*((?:use_module|ensure_loaded|include|load_files|reexport|\[)(?:%.*|'[^'\n]*'|[^.%']|\.(?!\s|$))*)/gm;
+    s/%.*//g for @loads;
+    return @loads;
+}
+
+# How a file is loaded: 3 if the predicate is imported by name, 2: the file is loaded, 1: only other predicates, 0: not loaded
+sub imported {
+    my ($loads, $path, $name) = @_;
+    my ($base) = $path =~ m{([^/]*?)(?:\.\w+)?$};
+    my $score = 0;
+    for my $load (@$loads) {
+        next if $load !~ /^\W*\w*\W*(?:\w+\()?[^,]*?(?<!\w)\Q$base\E(?!\w)/;
+        my $list = $load =~ /,\s*\[(.*)\]/s ? $1 : undef;
+        my $this = !defined $list ? 2 : $list =~ /(?<!\w)'?\Q$name\E'?\s*\// ? 3 : 1;
+        $score = $this if $this > $score;
+    }
+    return $score;
+}
+
+# The uses of a predicate in the project of a file: a list of { file, lines, line, start, end, kind }.
+# $open contains the texts of the open documents. The predicate is given by its position or its name and arity.
+sub references {
+    my ($file, $open, $position, $name, $arity) = @_;
+    my $read = sub {    # as bytes
+        my ($path) = @_;
+        my $text = $open->{$path};
+        if (defined $text) { utf8::encode($text) }
+        else {
+            open my $in, '<:raw', $path or return '';
+            $text = do { local $/; <$in> };
+            $text = '' if !defined $text;
+        }
+        $text =~ s/\r\n?/\n/g;
+        return $text;
+    };
+    my $decoded = sub { my ($text) = @_; utf8::decode($text); return $text };
+    utf8::encode($name) if defined $name;
+    my $root = project($file);
+    my @files = defined $root ? prolog_files($root) : ();
+    push @files, $file if !grep { $_ eq $file } @files;
+    my (%texts, %meta, %found, %defined, %module, %loads);
+    my $own = $read->($file);
+    if (defined $position) {
+        my $lines = lines($decoded->($own));
+        my ($start, $end);
+        ($name, $start, $end, $arity) = predicate_at($lines, @$position) or return;
+        # uses in grammar rules and as an argument of maplist etc. have further arguments
+        meta_predicates(\$own, \%meta);
+        $meta{"\0$_"} = 1 for map { m{^(.*)/\d+$}s ? $1 : () } keys %meta;
+        my $before = join "\n", @$lines[0 .. $position->[0] - 1], substr $lines->[ $position->[0] ], 0, $start;
+        utf8::encode($_) for $before, $name;
+        my $offset = length $before;
+        my ($here) = grep { $_->[0] == $offset } occurrences(\$own, $name, \%meta);
+        $arity = $here->[3] if $here;
+    }
+    for my $path (@files) {
+        my $text = $path eq $file ? $own : $read->($path);
+        meta_predicates(\$text, \%meta) if index($text, 'meta_predicate') >= 0;
+        $texts{$path} = $text if index($text, $name) >= 0;
+    }
+    $meta{"\0$_"} = 1 for map { m{^(.*)/\d+$}s ? $1 : () } keys %meta;
+    for my $path (keys %texts) {
+        my @here = grep { !defined $arity || $_->[3] == $arity } occurrences(\$texts{$path}, $name, \%meta) or next;
+        $found{$path} = \@here;
+        $defined{$path} = 1 if grep { $_->[4] eq 'definition' } @here;
+        ($module{$path}) = $texts{$path} =~ /^\s*:-\s*module\(\s*'?(\w+)/m;
+        $loads{$path} = [loads(\$texts{$path})];
+    }
+    # the file whose predicate is used by another file, or undef if this is not clear
+    my $source = sub {
+        my ($path, $prefix) = @_;
+        if (defined $prefix) {
+            my ($other) = grep { defined $module{$_} && $module{$_} eq $prefix } sort keys %defined;
+            return $other if $other;
+        }
+        return $path if $defined{$path};
+        my ($best, $score) = (undef, 1);
+        for (sort keys %defined) {
+            my $this = imported($loads{$path}, $_, $name);
+            ($best, $score) = ($_, $this) if $this > $score;
+        }
+        return $best;
+    };
+    $loads{$file} ||= [loads(\$own)];
+    my $target = $source->($file);
+    my @result;
+    for my $path (sort { ($b eq $file) <=> ($a eq $file) || $a cmp $b } keys %found) {
+        my $bytes = lines($texts{$path});
+        my $lines = [map { $decoded->($_) } @$bytes];
+        my ($line, $before) = (0, 0);
+        my $previous = '';
+        for my $o (sort { $a->[0] <=> $b->[0] } @{ $found{$path} }) {
+            my ($start, $length, undef, undef, $kind, $prefix) = @$o;
+            # only the first one of several clauses
+            my $skip = $kind eq 'definition' && $previous eq 'definition';
+            $previous = $kind if $kind ne 'call';
+            next if $skip;
+            if (defined $target) {
+                my $other = $source->($path, $prefix);
+                next if defined $other && $other ne $target;
+            }
+            while ($before + length $bytes->[$line] < $start) { $before += 1 + length $bytes->[$line++] }
+            my ($from, $to) = map { length $decoded->(substr $bytes->[$line], 0, $_) } $start - $before, $start - $before + $length;
+            push @result, { file => $path, lines => $lines, line => $line, start => $from, end => $to, kind => $kind };
+        }
+    }
+    return @result;
+}
+
+# The entries of a file tags whose name starts with a prefix
+my %tags;
+sub tag_entries {
+    my ($folder, $prefix) = @_;
+    my $time = (stat "$folder/tags")[9] or return;
+    if (!$tags{$folder} || $tags{$folder}{time} != $time) {
+        open my $in, '<:raw', "$folder/tags" or return;
+        %tags = ($folder => { time => $time, text => do { local $/; <$in> } });
+    }
+    utf8::encode($prefix);
+    my @result;
+    while ($tags{$folder}{text} =~ m{^(\Q$prefix\E[^\t\n]*)\t([^\t]*)\t/\^.*\$/;"\t(\w)\tmodule:([^\t]*)\tsignature:(.*)$}mg) {
+        my $entry = { name => $1, path => $2, kind => $3, module => $4, signature => $5 };
+        utf8::decode($_) for values %$entry;
+        push @result, $entry;
+    }
+    return @result;
+}
+
+# The arguments of a head such as p(X,[Y|Z]) as a list of texts
+sub arguments {
+    my ($head) = @_;
+    my ($depth, @result) = (0);
+    while ($head =~ /\G($COMMENT|$QUOTED|$ATOM|$NUMBER|\w+|.)/gcs) {
+        my $token = $1;
+        next if $token =~ /^(?:%|\/\*)/;
+        if ($token =~ /^[)\]}]$/ && --$depth == 0) { last }
+        if ($depth == 1 && $token eq ',') { push @result, ''; next }
+        if ($depth > 0) { @result = ('') if !@result; $result[-1] .= $token }
+        $depth++ if $token =~ /^[(\[{]$/;
+    }
+    s/^\s+|\s+$//g, s/\s+/ /g for @result;
+    return @result;
+}
+
+# Completion at a position: a list of { name, arity, arguments, detail, order } and the start of the text that is replaced
+sub completions {
+    my ($lines, $file, $line, $position) = @_;
+    my $before = defined $lines->[$line] ? substr $lines->[$line], 0, $position : return;
+    # not in comments and quotes
+    my $code = $before;
+    $code =~ s/0'(?:\\.|''|[^\\])|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|''|\\.)*'|`(?:[^`\\]|\\.)*`/ /g;
+    return if $code =~ /["'`%]/ || $code =~ m{/\*(?!.*\*/)};
+    $before =~ /(?<![\w'])(\w+)$/ or return;
+    my ($prefix, $start) = ($1, $-[1]);
+    if ($prefix =~ /^[\p{Lu}_]/) {
+        # the other variables of the clause
+        my ($from, $to) = ($line, $line);
+        $from-- while $from > 0 && $lines->[$from] !~ /^[\p{Ll}':]/;
+        $to++ while $to < $#$lines && $lines->[$to] !~ /\.\s*(?:%.*)?$/ && $lines->[$to + 1] !~ /^(?:[\p{Ll}'].*(?::-|-->|\.\s*$)|:-)/;
+        my %variables;
+        for my $i ($from .. $to) {
+            my $text = $i == $line ? substr($lines->[$i], 0, $start) . ' ' . substr($lines->[$i], $position) : $lines->[$i];
+            $text =~ s/0'(?:\\.|''|[^\\])|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|''|\\.)*'|%.*//g;
+            $variables{$1} = 1 while $text =~ /(?<!\w)([\p{Lu}_]\w+)/g;
+        }
+        return ($start, map { { name => $_, variable => 1, detail => 'variable', order => 0 } }
+                grep { index($_, $prefix) == 0 && $_ ne $prefix } sort keys %variables);
+    }
+    return if $prefix !~ /^\p{Ll}/;
+    my @result;
+    my %known;
+    my $add = sub {
+        my ($name, $arguments, $detail, $order, $grammar, $operator) = @_;
+        my $arity = @$arguments;
+        push @result, { name => $name, arity => $arity, arguments => $arguments, detail => $detail, order => $order, grammar => $grammar,
+                         operator => $operator }
+            if !$known{"$name/$arity" . ($grammar ? '//' : '')}++;
+    };
+    for my $p (predicates($lines)) {
+        next if index($p->{name} // $p->{id}, $prefix) != 0;
+        my ($name, $slashes, $arity) = $p->{id} =~ m{^(.*?)(//?)(\d+)$}s or next;
+        my @arguments = $p->{kind} eq 'declared' ? ('_') x $arity
+            : arguments(substr(join("\n", @$lines[$p->{line} .. ($p->{line} + 20 < $#$lines ? $p->{line} + 20 : $#$lines)]), $p->{name_end}));
+        @arguments = ('_') x $arity if @arguments != $arity;
+        $add->($name, \@arguments, 'this file', 1, $slashes eq '//');
+    }
+    my @loads = loads(\join "\n", @$lines);
+    my $libraries = join "\n", @loads;
+    my $root = project($file);
+    my (@tags, %path);
+    @tags = tag_entries($root, $prefix) if defined $root;
+    for (@tags) {
+        my $score = imported(\@loads, $_->{path}, $_->{name});
+        $_->{order} = $file eq "$root/$_->{path}" ? undef : $score >= 2 ? 2 : $score ? 4 : 5;
+    }
+    my $from_tags = sub {
+        for (grep { defined $_->{order} && $_->{order} == $_[0] } @tags) {
+            my @arguments = $_->{signature} eq '()' ? () : arguments($_->{signature});
+            $add->($_->{name}, \@arguments, $_->{module} eq 'user' ? $_->{path} : $_->{module}, $_->{order}, $_->{kind} eq 'g');
+        }
+    };
+    $from_tags->($_) for 2, 4;
+    for my $id (sort grep { index($_, $prefix) == 0 } keys %{ manual() }) {
+        my ($name, $arity) = $id =~ m{^(.*)/(\d+)$} or next;
+        for my $entry (@{ manual()->{$id} }) {
+            my @arguments;
+            while ($entry->{text} =~ /^\s*'?\Q$name\E(?=(\(.*)?)/gm) {
+                @arguments = defined $1 ? arguments($1) : ();
+                last if @arguments == $arity;
+            }
+            my $operator = @arguments != $arity;    # written without brackets, e.g., X is Y
+            @arguments = ('_') x $arity if $operator;
+            s/^[-+?:]+(?=\w)// for @arguments;
+            my $library = $entry->{library};
+            $add->($name, \@arguments, $library ? "library($library)" : 'built-in',
+                   !$library || $libraries =~ /\blibrary\(\s*$library\b/ ? 3 : 4, 0, $operator);
+        }
+    }
+    $from_tags->(5);
+    @result = sort { $a->{order} <=> $b->{order} || $a->{name} cmp $b->{name} || $a->{arity} <=> $b->{arity} } @result;
+    # Name/Arity in lists of predicates
+    my $from = $line;
+    $from-- while $from > 0 && $line - $from < 300 && $lines->[$from] !~ /^\s*:-/ && $lines->[$from] !~ /^[\p{Ll}'].*(?::-|-->)|\.\s*$/;
+    my $directive = join "\n", @$lines[$from .. $line - 1], $before;
+    if ($directive =~ /^\s*:-\s*(?:(?:module|use_module|reexport)\b[^\[]*\[[^\]]*$|(?:dynamic|multifile|discontiguous|volatile|public)\b)/) { $_->{indicator} = 1 for @result }
+    return ($start, @result);
+}
+
+# The text that is inserted; with placeholders if the editor supports snippets
+sub insertion {
+    my ($c, $snippets, $after) = @_;
+    my $name = $c->{name};
+    return $name if $c->{variable};
+    $name =~ s/'/\\'/g;
+    $name = "'$name'" if $name !~ /^\p{Ll}\w*$/;
+    return $name . ($c->{grammar} ? '//' : '/') . $c->{arity} if $c->{indicator};
+    return $name if $after =~ /^[\w(]/ || !$c->{arity} || $c->{operator};
+    my $n = 0;
+    return "$name(" . join(',', map {
+        $n++;
+        my $argument = /^\p{Lu}\w*$/ ? $_ : "Arg$n";
+        $snippets ? "\${$n:$argument}" : $argument;
+    } @{ $c->{arguments} }) . ')';
+}
+
 sub lines { return [split /\r\n|\n|\r/, defined $_[0] ? $_[0] : '', -1] }
 
 # Positions of the language server protocol count UTF-16 units
@@ -518,14 +1000,41 @@ sub range {
     return { start => $position->($line, $start), end => $position->($end_line, $end) };
 }
 
+sub file_of {
+    my ($uri) = @_;
+    (my $file = $uri) =~ s{^file://[^/]*}{};
+    utf8::encode($file);
+    $file =~ s/%([0-9a-fA-F]{2})/chr hex $1/ge;
+    return $file;
+}
+
+sub uri_of {
+    my ($file) = @_;
+    $file =~ s{([^-\w./~])}{sprintf '%%%02X', ord $1}gea;
+    return "file://$file";
+}
+
+# The file, line and character of a position in a document
+sub place {
+    my ($lines, $uri, $p) = @_;
+    my ($line, $character) = @$p{qw(line character)};
+    # from UTF-16 units to characters
+    my $position = 0;
+    for (split //, defined $lines->[$line] ? $lines->[$line] : '') {
+        $character -= ord($_) > 0xFFFF ? 2 : 1;
+        last if $character < 0;
+        $position++;
+    }
+    return (file_of($uri), $line, $position);
+}
+
 sub publish {
     my ($send, $uri, $text) = @_;
     my @problems;
     if (defined $text && length $text < 5_000_000) {
         my $lines = lines($text);
-        my $problem = first_problem($lines);
-        push @problems, { range => range($lines, @$problem{qw(line start line end)}), severity => 1,
-                          source => 'Prolog', message => $problem->{message} } if ref $problem;
+        push @problems, { range => range($lines, @$_{qw(line start line end)}), severity => $_->{warning} ? 2 : 1,
+                          source => 'Prolog', message => $_->{message} } for problems($lines);
     }
     $send->({ method => 'textDocument/publishDiagnostics', params => { uri => $uri, diagnostics => \@problems } });
 }
@@ -537,6 +1046,7 @@ sub serve {
     my %documents;
     my %check;                  # documents whose problems have to be determined
     my $shutdown = 0;
+    my $snippets = 0;           # the editor supports placeholders in completions
     my $input = '';
     binmode STDIN;
     binmode STDOUT;
@@ -572,9 +1082,14 @@ sub serve {
         my $uri = ref $p eq 'HASH' && $p->{textDocument} ? $p->{textDocument}{uri} : '';
         my $result;
         if ($method eq 'initialize') {
+            my $item = $p;
+            $item = ref $item eq 'HASH' ? $item->{$_} : undef for qw(capabilities textDocument completion completionItem snippetSupport);
+            $snippets = $item ? 1 : 0;
             $result = {
                 capabilities => {
                     hoverProvider => JSON::PP::true(),
+                    referencesProvider => JSON::PP::true(),
+                    completionProvider => { resolveProvider => JSON::PP::false() },
                     documentSymbolProvider => JSON::PP::true(),
                     textDocumentSync => { openClose => JSON::PP::true(), change => 1 },
                     documentFormattingProvider => JSON::PP::true(),
@@ -617,19 +1132,35 @@ sub serve {
         }
         elsif ($method eq 'textDocument/hover' && $p->{position}) {
             my $lines = lines($documents{$uri});
-            my ($line, $character) = @{ $p->{position} }{qw(line character)};
-            (my $file = $uri) =~ s{^file://[^/]*}{};
-            $file =~ s/%([0-9a-fA-F]{2})/chr hex $1/ge;
-            # from UTF-16 units to characters
-            my $position = 0;
-            for (split //, defined $lines->[$line] ? $lines->[$line] : '') {
-                $character -= ord($_) > 0xFFFF ? 2 : 1;
-                last if $character < 0;
-                $position++;
-            }
+            my ($file, $line, $position) = place($lines, $uri, $p->{position});
             my ($text, $start, $end) = help($lines, $file, $line, $position);
             $result = { contents => { kind => 'markdown', value => $text }, range => range($lines, $line, $start, $line, $end) }
                 if defined $text;
+        }
+        elsif ($method eq 'textDocument/references' && $p->{position}) {
+            my ($file, $line, $position) = place(lines($documents{$uri}), $uri, $p->{position});
+            my %open = map { file_of($_) => $documents{$_} } keys %documents;
+            my $all = !$p->{context} || $p->{context}{includeDeclaration};
+            $result = [map { { uri => $_->{file} eq $file ? $uri : uri_of($_->{file}), range => range(@$_{qw(lines line start line end)}) } }
+                       grep { $all || $_->{kind} ne 'definition' } references($file, \%open, [$line, $position])];
+        }
+        elsif ($method eq 'textDocument/completion' && $p->{position}) {
+            my $lines = lines($documents{$uri});
+            my ($file, $line, $position) = place($lines, $uri, $p->{position});
+            my ($start, @found) = completions($lines, $file, $line, $position);
+            my $incomplete = @found > 200;
+            splice @found, 200 if $incomplete;
+            my $after = substr(defined $lines->[$line] ? $lines->[$line] : '', $position);
+            my $n = 0;
+            $result = { isIncomplete => $incomplete ? JSON::PP::true() : JSON::PP::false(), items => [map { {
+                label => $_->{variable} ? $_->{name} : $_->{name} . ($_->{grammar} ? '//' : '/') . $_->{arity},
+                kind => $_->{variable} ? 6 : 3,
+                detail => ($_->{variable} || !$_->{arity} ? '' : '(' . join(', ', @{ $_->{arguments} }) . ') ') . $_->{detail},
+                filterText => $_->{name},
+                sortText => sprintf('%04d', $n++),
+                insertTextFormat => $snippets && !$_->{variable} ? 2 : 1,
+                textEdit => { range => range($lines, $line, $start, $line, $position), newText => insertion($_, $snippets, $after) },
+            } } @found] };
         }
         elsif ($method eq 'shutdown') { $shutdown = 1 }
         elsif ($method eq 'exit') { exit($shutdown ? 0 : 1) }
@@ -644,21 +1175,31 @@ sub serve {
 unless (caller) {
     if (@ARGV == 1 && $ARGV[0] eq '--lsp') { serve() }
     else {
+        if (@ARGV == 3 && $ARGV[0] eq '--references' && $ARGV[1] =~ m{^(.+?)(//?)(\d+)$}s) {
+            my ($name, $arity) = ($1, $3 + ($2 eq '//' ? 2 : 0));
+            require Cwd;
+            my $file = Cwd::abs_path($ARGV[2]);
+            die "Cannot open $ARGV[2]\n" if !defined $file || !-f $file;
+            binmode STDOUT, ':utf8';
+            for (references($file, {}, undef, $name, $arity)) {
+                my $path = $_->{file};
+                utf8::decode($path);
+                printf "%s:%d:%d: %s: %s\n", $path, $_->{line} + 1, $_->{start} + 1, $_->{kind}, $_->{lines}[$_->{line}] =~ s/^\s+//r;
+            }
+            exit 0;
+        }
         my $option = @ARGV == 2 && $ARGV[0] =~ /^--(check|symbols)$/ ? $1 : '';
         shift @ARGV if $option;
-        die "Usage: prolog-indenter [--check | --symbols] FILE.pl | --lsp\n" if @ARGV != 1;
+        die "Usage: prolog-indenter [--check | --symbols | --references NAME/ARITY] FILE.pl | --lsp\n" if @ARGV != 1;
         open my $in, '<:raw', $ARGV[0] or die "Cannot open $ARGV[0]: $!\n";
         my $text = do { local $/; <$in> };
         $text = '' unless defined $text;
         my $utf8 = utf8::decode($text);
         binmode STDOUT;
         if ($option eq 'check') {
-            my $problem = first_problem(lines($text));
-            if ($problem) {
-                print ref $problem ? sprintf("%s:%d:%d: error: %s\n", $ARGV[0], $problem->{line} + 1, $problem->{start} + 1,
-                                             $problem->{message}) : $problem;
-                exit 1;
-            }
+            my @problems = problems(lines($text));
+            printf "%s:%d:%d: %s: %s\n", $ARGV[0], $_->{line} + 1, $_->{start} + 1, $_->{warning} ? 'warning' : 'error', $_->{message} for @problems;
+            exit 1 if grep { !$_->{warning} } @problems;
         }
         elsif ($option eq 'symbols') {
             for (predicates(lines($text))) {
