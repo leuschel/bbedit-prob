@@ -37,27 +37,34 @@ install:
 	perl -c scripts/prolog_add_import.pl
 	perl -c scripts/prolog_dead_code.pl
 	mkdir -p "$(BBMODULES)" "$(BBSCRIPTS)/ProB" "$(BBSCRIPTS)/Prolog" "$(BBSERVERS)"
+	# BBEdit sorts by name and does not show the prefix NN); an empty folder ending in -*** is a separator
+	mkdir -p "$(BBSCRIPTS)/ProB/05)-***" "$(BBSCRIPTS)/ProB/10)-***"
 	cp -p scripts/b-language-server scripts/prolog-indenter "$(BBSERVERS)/"
-	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check with ProB.sh"
-	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/Check Well-Definedness with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="structure"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show Diagrams with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="states"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show State Space with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="enabling"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show Enabling Diagram with ProB.sh"
-	sed 's/^MODE="[a-z]*"/MODE="visb"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/Show VisB with ProB.sh"
-	sed "s/^my .MODE = .*/my \$$MODE = 'unicode';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/Convert to Unicode.pl"
-	sed "s/^my .MODE = .*/my \$$MODE = 'ascii';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/Convert to ASCII.pl"
+	sed 's/^CHECK=.*/CHECK="-lint"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/01)Check with ProB.sh"
+	sed 's/^CHECK=.*/CHECK="-wd-check"/' scripts/prob_check.sh > "$(BBSCRIPTS)/ProB/02)Check Well-Definedness with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="structure"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/06)Show Diagrams with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="states"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/08)Show State Space with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="enabling"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/07)Show Enabling Diagram with ProB.sh"
+	sed 's/^MODE="[a-z]*"/MODE="visb"/' scripts/prob_diagrams.sh > "$(BBSCRIPTS)/ProB/09)Show VisB with ProB.sh"
+	sed "s/^my .MODE = .*/my \$$MODE = 'unicode';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/11)Convert to Unicode.pl"
+	sed "s/^my .MODE = .*/my \$$MODE = 'ascii';/" scripts/b-unicode > "$(BBSCRIPTS)/ProB/12)Convert to ASCII.pl"
 	sed 's/^MODE="[a-z]*"/MODE="check"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Check with SICStus.sh"
 	sed 's/^MODE="[a-z]*"/MODE="tests"/' scripts/sicstus_check.sh > "$(BBSCRIPTS)/Prolog/Run Prolog Tests.sh"
 	cp scripts/prolog_tags.sh "$(BBSCRIPTS)/Prolog/Update Prolog Tags.sh"
 	cp scripts/prolog_add_import.pl "$(BBSCRIPTS)/Prolog/Add Import.pl"
 	cp scripts/prolog_dead_code.pl "$(BBSCRIPTS)/Prolog/Find Dead Code.pl"
-	cp scripts/prob_modelcheck.sh "$(BBSCRIPTS)/ProB/Model Check with ProB.sh"
-	cp scripts/prob_eval.sh "$(BBSCRIPTS)/ProB/Evaluate Selection with ProB.sh"
+	cp scripts/prob_modelcheck.sh "$(BBSCRIPTS)/ProB/03)Model Check with ProB.sh"
+	cp scripts/prob_eval.sh "$(BBSCRIPTS)/ProB/04)Evaluate Selection with ProB.sh"
 	chmod +x "$(BBSCRIPTS)"/ProB/*.sh "$(BBSCRIPTS)"/ProB/*.pl "$(BBSCRIPTS)"/Prolog/*.sh "$(BBSCRIPTS)"/Prolog/*.pl
 	# earlier versions put the scripts directly into the Scripts menu
 	cd "$(BBSCRIPTS)" && rm -f "Check with ProB.sh" "Check Well-Definedness with ProB.sh" "Show Diagrams with ProB.sh" \
 		"Show State Space with ProB.sh" "Show Enabling Diagram with ProB.sh" "Show VisB with ProB.sh" \
 		"Check with SICStus.sh" "Update Prolog Tags.sh"
+	# earlier versions did not number the scripts in the submenu ProB
+	cd "$(BBSCRIPTS)/ProB" && rm -f "Check with ProB.sh" "Check Well-Definedness with ProB.sh" "Model Check with ProB.sh" \
+		"Evaluate Selection with ProB.sh" "Show Diagrams with ProB.sh" "Show Enabling Diagram with ProB.sh" \
+		"Show State Space with ProB.sh" "Show VisB with ProB.sh" "Convert to Unicode.pl" \
+		"Convert to ASCII.pl"
 	@for f in $(MODULES); do \
 		t="$(BBMODULES)/$$f"; \
 		cmp -s "$$f" "$$t" && continue; \
