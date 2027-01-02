@@ -8,8 +8,11 @@
 #   prolog-indenter --symbols FILE.pl      print the predicates with their lines
 #   prolog-indenter --references NAME/ARITY FILE.pl
 #                                          print where the predicate, as seen in FILE.pl, is used in the project
+#   prolog-indenter --rename NAME/ARITY NEW-NAME FILE.pl
+#                                          print the changes that rename the predicate in all files of the project
 #   prolog-indenter --lsp                  language server for BBEdit: Text > Reformat Document / Reformat Selection,
 #                                          Go > Named Symbol, Show Symbol Help, Find References to Selected Symbol,
+#                                          Rename Symbol,
 #                                          completion and the problems above
 use strict;
 use warnings;
@@ -968,7 +971,14 @@ sub exports {
     return $exports{$path} if $exports{$path} && $exports{$path}{time} == $time;
     my $text = read_bytes($path);
     return if !defined $text;
-    my $result = { time => $time, names => {} };
+    my $result = exports_of($text, $path, $depth);
+    $result->{time} = $time;
+    return $exports{$path} = $result;
+}
+
+sub exports_of {
+    my ($text, $path, $depth) = @_;
+    my $result = { names => {} };
     my $start = 0;
     my $directive = '';
     # the module directive is usually the first one: only read on if there is another one before it
@@ -987,7 +997,6 @@ sub exports {
         $name =~ s/^'(.*)'$/$1/;
         $result->{names}{"$name/" . ($arity + ($slashes eq '//' ? 2 : 0))} = 1;
     }
-    $exports{$path} = $result;
     if (($depth || 0) < 5 && $text =~ /^\s*:-\s*reexport\b/m) {
         my $masked = mask($text);
         for my $d (grep { $_->{kind} eq 'reexport' } import_directives(\$masked)) {
@@ -1184,6 +1193,317 @@ sub import_problems {
         push @result, { line => $line, start => $from, end => $to, message => $message, warning => 1, type => $type };
     }
     return @result;
+}
+
+# Operators and predicates that Prolog calls itself: these names cannot be changed or used as new names
+my $OPERATORS = qr/^(?:is|mod|rem|div|divmod|rdiv|xor|do|in|ins|dynamic|discontiguous|initialization|meta_predicate|mode|multifile|public|volatile|block|table|end_of_file)$/;
+my $HOOKS = qr{^(?:portray/1|portray_message/2|(?:term|goal)_expansion/\d+|verify_attributes/3|attribute_goals?/\d|project_attributes/2|attr_\w+_hook/\d
+    |(?:generate_)?message_hook/\d|query_\w*hook/\d|file_search_path/2|library_directory/1|runtime_entry/1|unknown_predicate_handler/3|foreign/\d|foreign_resource/2)$}x;
+
+# Rename a predicate in all files of the project. The predicate is the one at the position (line and character) of the file
+# or Name/Arity as seen in this file. Returns { name, arity, edits, open } or { error }: edits and open are lists of
+# { file, lines, line, start, end }. open are places which are not changed because it is not clear if they are goals.
+# Without a new name it is only checked if the predicate can be renamed: here is then the place of its name.
+sub rename_predicate {
+    my ($file, $open, $position, $name, $arity, $new) = @_;
+    my $failed = sub { return { error => $_[0] } };
+    my %texts;
+    my $read = sub {
+        my ($path) = @_;
+        return $texts{$path} if exists $texts{$path};
+        my $text = $open->{$path};
+        if (defined $text) { utf8::encode($text); $text =~ s/\r\n?/\n/g } else { $text = read_bytes($path) }
+        return $texts{$path} = defined $text ? $text : '';
+    };
+    my $shown = sub { my ($text) = @_; utf8::decode($text); return $text };
+    my $known = project_files($file) or return $failed->('the document has to be saved first');
+    my @files = @{ $known->{files} };
+    push @files, $file if !grep { $_ eq $file } @files;
+    my $root = project($file);
+
+    # additional arguments of goals, and the files that include others
+    my (%meta, %includers, %includes);
+    for my $path (@files) {
+        my $text = $read->($path);
+        meta_predicates(\$text, \%meta) if index($text, 'meta_predicate') >= 0;
+        if ($text =~ /:-\s*include\s*\(/) {
+            my $masked = mask($text);
+            for my $d (grep { $_->{kind} eq 'include' } import_directives(\$masked)) { for (resolve($path, $d->{spec})) { $includers{$_}{$path} = 1; push @{ $includes{$path} }, $_ } }
+        }
+    }
+    $meta{"\0$_"} = 1 for map { m{^(.*)/\d+$}s ? $1 : () } keys %meta;
+
+    my ($line, $start, $end);
+    my $own = $read->($file);
+    if (defined $position) {
+        my $lines = lines($shown->($own));
+        ($name, $start, $end, $arity) = predicate_at($lines, @$position);
+        return $failed->('there is no predicate at this position') if !defined $name;
+        $line = $position->[0];
+        my $before = join "\n", @$lines[0 .. $line - 1], substr $lines->[$line], 0, $start;
+        utf8::encode($_) for $before, $name;
+        my ($here) = grep { $_->[0] == length $before } occurrences(\$own, $name, \%meta);
+        my $masked = mask($own);
+        my ($item) = grep { $_->[2] == length $before } map { @{ $_->{items} || [] } } import_directives(\$masked);
+        return $failed->($shown->($name) . ' is not a goal here, but data') if !$here && !$item;
+        $arity = $item ? $item->[1] : $here->[3];
+    }
+    else { utf8::encode($name) }
+    my $id = "$name/$arity";
+    my $label = $shown->($id);
+    return $failed->("$label is a built-in predicate") if $BUILT_IN{$id};
+    return $failed->("$label is called by Prolog itself") if $id =~ $HOOKS;
+    return $failed->("$label is an operator") if $name =~ $OPERATORS;
+
+    # modules, imports and units: an included file belongs to the files that include it
+    my (%information, %by_module, %exported, %files_of);
+    my $exports = sub { my ($path) = @_; return $exported{$path} ||= exports_of($read->($path), $path) };    # also of unsaved documents
+    my $information = sub {
+        my ($path) = @_;
+        return $information{$path} ||= do {
+            my $masked = mask($read->($path));
+            { masked => $masked, imports => [import_directives(\$masked)] };
+        };
+    };
+    for my $path (@files) { push @{ $by_module{$1} }, $path if $read->($path) =~ /^\s*:-\s*module\s*\(\s*'?(\w+)/m }
+    my $units;
+    $units = sub {
+        my ($path, $seen) = @_;
+        my @above = grep { !$seen->{$_}++ } sort keys %{ $includers{$path} || {} };
+        return @above ? map { $units->($_, $seen) } @above : ($path);
+    };
+    my $parts = sub {    # a file and what it includes
+        my @todo = ($_[0]);
+        my (%seen, @result);
+        while (defined(my $path = shift @todo)) {
+            next if $seen{$path}++;
+            push @result, $path;
+            push @todo, @{ $includes{$path} || [] };
+        }
+        return @result;
+    };
+    # the occurrences of a predicate: { file => list }, and the files that define it
+    my $scan = sub {
+        my ($wanted, $arity) = @_;
+        my (%found, %defined);
+        for my $path (@files) {
+            my $text = $read->($path);
+            next if index($text, $wanted) < 0;
+            my @all = occurrences(\$text, $wanted, \%meta) or next;
+            $found{$path} = \@all;
+            my ($module) = $text =~ /^\s*:-\s*module\s*\(\s*'?(\w+)/m;
+            for my $o (grep { $_->[3] == $arity } @all) {
+                next if defined $o->[5] && !(defined $module && $module eq $o->[5]);
+                if ($o->[4] eq 'definition') { $defined{$path} = 1; last }
+                next if $o->[4] ne 'declaration';
+                # dynamic predicates may have no clauses
+                my $before = substr $text, 0, $o->[0];
+                $defined{$path} = 1 if $before =~ /.*^\s*:-\s*(\w+)/ms && $1 eq 'dynamic';
+            }
+        }
+        return (\%found, \%defined);
+    };
+    # the files with the definition that a goal in a unit refers to
+    my ($owners, $find_owners, %owners);
+    $owners = sub {
+        my ($unit, $id, $defined, $depth) = @_;
+        return @{ $owners{"$id\0$unit"} ||= [$find_owners->($unit, $id, $defined, $depth)] };
+    };
+    $find_owners = sub {
+        my ($unit, $id, $defined, $depth) = @_;
+        my @parts = $parts->($unit);
+        my @own = grep { $defined->{$_} } @parts;
+        return @own if @own;
+        my @result;
+        for my $part (@parts) {
+            for my $d (@{ $information->($part)->{imports} }) {
+                next if $d->{kind} eq 'include' || ($d->{items} && !grep { "$_->[0]/$_->[1]" eq $id } @{ $d->{items} });
+                for my $other (@{ $files_of{"$part\0$d->{spec}"} ||= [resolve($part, $d->{spec})] }) {
+                    if (!exists $texts{$other}) {    # a library
+                        my $e = exports($other);
+                        push @result, $other if $e && $e->{names}{$id};
+                        next;
+                    }
+                    my $e = $exports->($other);
+                    next if defined $e->{module} && !$e->{names}{$id} && !$d->{items};
+                    push @result, $owners->($other, $id, $defined, $depth + 1) if $depth < 6;
+                }
+            }
+        }
+        my %seen;
+        return grep { !$seen{$_}++ } @result;
+    };
+    my ($found, $defined) = $scan->($name, $arity);
+    my $resolve = sub {    # the owners of an occurrence, as seen in its file
+        my ($path, $id, $defined, $module) = @_;
+        my @units = $units->($path, {});
+        @units = $module eq 'user' && !$by_module{user} ? grep { $defined->{$_} && !defined $exports->($_)->{module} } keys %$defined
+               : @{ $by_module{$module} || [] } if defined $module;
+        my %seen;
+        return grep { !$seen{$_}++ } map { $owners->($_, $id, $defined, 0) } @units;
+    };
+    my $module_here;
+    if (defined $position) {
+        my $offset = length do { my $l = lines($own); join "\n", @$l[0 .. $line - 1], '' };
+        $offset-- if !$line;
+        my $bytes = substr lines($shown->($own))->[$line], 0, $start;
+        utf8::encode($bytes);
+        ($module_here) = map { $_->[5] } grep { $_->[0] == ($line ? $offset : 0) + length $bytes } @{ $found->{$file} || [] };
+        # the module of an import list
+        for my $d (@{ $information->($file)->{imports} }) {
+            next if !grep { $_->[2] == ($line ? $offset : 0) + length $bytes } @{ $d->{items} || [] };
+            my ($other) = resolve($file, $d->{spec});
+            return $failed->("the file of $d->{spec} was not found") if !defined $other;
+            return $failed->("$label belongs to a library") if !exists $texts{$other};
+        }
+    }
+    my @target = $resolve->($file, $id, $defined, $module_here);
+    return $failed->("$label belongs to a library") if grep { !exists $texts{$_} } @target;
+    if (!@target) {    # it may be loaded at runtime
+        my @all = sort keys %$defined;
+        return $failed->("$label is not defined in this project") if !@all;
+        return $failed->("it is not clear which definition of $label is meant") if @all > 1;
+        @target = @all;
+    }
+    my %target = map { $_ => 1 } @target;
+    # other files for the same module, e.g., a version for debugging, have to provide the same predicates
+    for my $path (@target) {
+        for my $module (grep { defined } map { $exports->($_)->{module} } $units->($path, {})) {
+            $target{$_} = 1 for map { $owners->($_, $id, $defined, 0) } grep { $_ ne $path } @{ $by_module{$module} || [] };
+        }
+    }
+    delete $target{$_} for grep { !exists $texts{$_} } keys %target;
+    for my $path (sort keys %target) {
+        (my $short = $path) =~ s{^\Q$root\E/}{};
+        return $failed->("$short uses constraint handling rules") if $read->($path) =~ /^\s*:-\s*chr_constraint\b/m;
+    }
+    # operators are also written between their arguments
+    my $pattern = qr/\bop\s*\([^()]*,\s*\[?[^()]*(?<!$W)'?\Q$name\E'?(?!$W)/;
+    for my $path (keys %$found) {
+        next if index($read->($path), 'op') < 0;
+        return $failed->("$label is an operator") if $information->($path)->{masked} =~ $pattern;
+    }
+    return { name => $name, arity => $arity, line => $line, start => $start, end => $end } if !defined $new;
+
+    # the new name
+    utf8::encode($new);
+    $new =~ s/^\s+|\s+$//g;
+    $new =~ s{//?\d+$}{} if $new =~ m{^[a-z]$W*//?\d+$};
+    my $plain = $new =~ /^'((?:[^'\\\n]|'')+)'$/ ? $1 : $new;
+    return $failed->($shown->($new) . ' is not a name of a predicate; names that do not start with a small letter have to be in single quotes')
+        if $new !~ /^(?:[a-z]$W*|'(?:[^'\\\n]|'')+')$/;
+    $new = $plain if $plain =~ /^[a-z]\w*$/;
+    my $new_id = "$plain/$arity";
+    my $new_label = $shown->($new_id);
+    return $failed->("the name is not changed") if $plain eq $name;
+    return $failed->("$new_label is a built-in predicate") if $BUILT_IN{$new_id};
+    return $failed->("$new_label is called by Prolog itself") if $new_id =~ $HOOKS;
+    return $failed->($shown->($new) . ' is an operator') if $plain =~ $OPERATORS;
+
+    my $is_target = sub { return scalar grep { $target{$_} } @_ };
+    my ($found_new, $defined_new) = $scan->($plain, $arity);
+    my $place = sub {
+        my ($path, $offset) = @_;
+        (my $short = $path) =~ s{^\Q$root\E/}{};
+        return $shown->($short) . ', line ' . (1 + (substr($read->($path), 0, $offset) =~ tr/\n//));
+    };
+    for my $path (sort { ($b eq $file) <=> ($a eq $file) || $a cmp $b } keys %$found_new) {
+        my ($o) = grep { $_->[3] == $arity && !defined $_->[5] } @{ $found_new->{$path} } or next;
+        next if !$is_target->($resolve->($path, $id, $defined, undef));
+        return $failed->("$new_label is already used in " . $place->($path, $o->[0]));
+    }
+    # the library predicates that are imported completely
+    for my $path (grep { $is_target->($resolve->($_, $id, $defined, undef)) } sort keys %$found) {
+        my ($library) = grep { !exists $texts{$_} } $resolve->($path, $new_id, $defined_new, undef) or next;
+        my ($base) = $library =~ m{([^/]+)\.\w+$};
+        return $failed->("$new_label is imported from $base in " . $place->($path, 0) =~ s/, line .*//r);
+    }
+
+    my (@edits, @open);
+    my $single = keys %$defined == 1;
+    my $public = 0;
+    my $exported = grep { my $e = $exports->($_); !defined $e->{module} || $e->{names}{$id} } map { $units->($_, {}) } keys %target;
+    for my $path (sort keys %$found, grep { !$found->{$_} } @files) {
+        my $text = $read->($path);
+        next if index($text, $name) < 0;
+        my $i = $information->($path);
+        my (%done, @change, @unclear);
+        for my $d (@{ $i->{imports} }) {
+            for my $item (@{ $d->{items} || [] }) {
+                my ($n, $a, $from) = @$item;
+                next if $n ne $name;
+                $done{$from} = 1;
+                next if $a != $arity;
+                my @other = map { exists $texts{$_} ? $owners->($_, $id, $defined, 0) : () } resolve($path, $d->{spec});
+                push @change, [$from, substr($text, $from, 1) eq "'" ? length($name) + 2 : length $name] if $is_target->(@other);
+            }
+        }
+        my $visible = $is_target->($resolve->($path, $id, $defined, undef));
+        for my $o (@{ $found->{$path} || [] }) {
+            my ($from, $length, undef, $a, $kind, $module) = @$o;
+            next if $done{$from}++;
+            next if $a != $arity;
+            if (!defined $module && substr($text, $from > 60 ? $from - 60 : 0, $from > 60 ? 60 : $from) =~ /(?<!$W)[A-Z_]$W*\s*:\s*\z/) {
+                # a goal like M:p(X)
+                if ($single && $exported) { push @change, [$from, $length] } elsif ($exported || $visible) { push @unclear, $from }
+                next;
+            }
+            my @owners = $resolve->($path, $id, $defined, $module);
+            if ($is_target->(@owners)) { push @change, [$from, $length] }
+            elsif (!@owners && $exported) { if ($single && !defined $module) { push @change, [$from, $length] } else { push @unclear, $from } }
+        }
+        # the name as data: it may be called with call/N
+        while ($i->{masked} =~ /($ATOM|(?<!$W)[a-z]$W*)/g) {
+            my ($atom, $from, $to) = ($1, $-[0], $+[0]);
+            $atom =~ s/^'(.*)'$/$1/s;
+            next if $atom ne $name || $done{$from};
+            my $qualified = substr($i->{masked}, $from > 60 ? $from - 60 : 0, $from > 60 ? 60 : $from) =~ /(?<!$W)($W+)\s*:\s*\z/ ? $1 : undef;
+            next if !$visible && !(defined $qualified && $is_target->($resolve->($path, $id, $defined, $qualified)));
+            if (substr($i->{masked}, $to, 1) eq '(') { next if count_arguments(\$text, $to) > $arity }
+            elsif (substr($i->{masked}, $to, 40) =~ m{^\s*(//?)\s*(\d+)}) { next if $2 + ($1 eq '//' ? 2 : 0) != $arity }
+            push @unclear, $from;
+        }
+        # names that are put together, e.g., atom_concat(Name,'_calc',Goal)
+        while ($visible && $i->{masked} =~ /\batom_concat\s*\(\s*(?:'?([a-z]\w{2,})'?\s*,|[A-Z_]\w*\s*,\s*'?(\w{3,})'?\s*,)/g) {
+            my ($from, $first, $last) = ($-[0], $1, $2);
+            my $quoted = defined $last && substr($i->{masked}, $-[2] - 1, 1) eq "'";
+            next if defined $last && !$quoted && $last =~ /^_*[A-Z]/;    # a variable
+            push @unclear, $from if defined $first ? $name =~ /^\Q$first\E/ : $name =~ /\Q$last\E$/;
+        }
+        $public = 1 if $target{$path} && $i->{masked} =~ /^\s*:-\s*public\b[^.]*(?<!$W)'?\Q$name\E'?\s*\/\s*$arity(?!\d)/m;
+        next if !@change && !@unclear;
+        my $bytes = lines($text);
+        my $lines = [map { $shown->($_) } @$bytes];
+        my ($line, $before) = (0, 0);
+        for my $c (sort { $a->[0] <=> $b->[0] } @change, map { [$_, length $name, 1] } @unclear) {
+            my ($from, $length, $unclear) = @$c;
+            while ($before + length $bytes->[$line] < $from) { $before += 1 + length $bytes->[$line++] }
+            my ($s, $e) = map { length $shown->(substr $bytes->[$line], 0, $_) } $from - $before, $from - $before + $length;
+            push @{ $unclear ? \@open : \@edits }, { file => $path, lines => $lines, line => $line, start => $s, end => $e };
+        }
+    }
+    # other programs that call Prolog, e.g., in Tcl
+    my @outside;
+    if ($exported && defined $root && open my $in, '-|', '/bin/sh', '-c',
+        'exec git -C "$0" grep -l -w -F -e "$1" -- "*.tcl" "*.c" "*.cpp" "*.h" "*.java" "*.py" "*.sh" "*Makefile*" 2>/dev/null', $root, $name) {
+        chomp(@outside = <$in>);
+    }
+    return { name => $name, arity => $arity, new => $shown->($new), edits => \@edits, open => \@open, public => $public, outside => [map { $shown->($_) } @outside] };
+}
+
+# A message about the places that were not changed by a renaming, if there are any
+sub rename_message {
+    my ($result, $root) = @_;
+    my $label = "$result->{name}/$result->{arity}";
+    utf8::decode($label);
+    my @places = map { (my $path = $_->{file}) =~ s{^\Q$root\E/}{}; utf8::decode($path); "$path:" . ($_->{line} + 1) } @{ $result->{open} };
+    my @parts;
+    my $list = sub { return join(', ', @_[0 .. ($#_ > 9 ? 9 : $#_)]) . (@_ > 10 ? ' and ' . (@_ - 10) . ' more' : '') };
+    push @parts, 'it may also be called where its name is only data or is put together: ' . $list->(@places) if @places;
+    push @parts, 'the name also occurs in ' . $list->(@{ $result->{outside} }) if @{ $result->{outside} };
+    my $text = @parts ? 'These places were not changed: ' . join('; ', @parts) . '.' : '';
+    $text .= ($text ? ' ' : '') . 'It is declared as public: it may be called in a way that cannot be seen.' if $result->{public};
+    return $text ? "$label was renamed to $result->{new}. $text" : undef;
 }
 
 # The modules that export a predicate given as Name/Arity: a list of { path, spec, project }, libraries first
@@ -1411,6 +1731,7 @@ sub serve {
     my %documents;
     my %check;                  # documents whose problems have to be determined
     my $shutdown = 0;
+    my $prepare = 0;            # the editor asks if a name can be changed
     my $snippets = 0;           # the editor supports placeholders in completions
     my $input = '';
     binmode STDIN;
@@ -1450,10 +1771,14 @@ sub serve {
             my $item = $p;
             $item = ref $item eq 'HASH' ? $item->{$_} : undef for qw(capabilities textDocument completion completionItem snippetSupport);
             $snippets = $item ? 1 : 0;
+            $item = $p;
+            $item = ref $item eq 'HASH' ? $item->{$_} : undef for qw(capabilities textDocument rename prepareSupport);
+            $prepare = $item ? 1 : 0;
             $result = {
                 capabilities => {
                     hoverProvider => JSON::PP::true(),
                     referencesProvider => JSON::PP::true(),
+                    renameProvider => $prepare ? { prepareProvider => JSON::PP::true() } : JSON::PP::true(),
                     completionProvider => { resolveProvider => JSON::PP::false() },
                     documentSymbolProvider => JSON::PP::true(),
                     textDocumentSync => { openClose => JSON::PP::true(), change => 1 },
@@ -1509,6 +1834,30 @@ sub serve {
             $result = [map { { uri => $_->{file} eq $file ? $uri : uri_of($_->{file}), range => range(@$_{qw(lines line start line end)}) } }
                        grep { $all || $_->{kind} ne 'definition' } references($file, \%open, [$line, $position])];
         }
+        elsif ($method =~ m{^textDocument/(?:prepareRename|rename)$} && $p->{position}) {
+            my $lines = lines($documents{$uri});
+            my ($file, $line, $position) = place($lines, $uri, $p->{position});
+            my %open = map { file_of($_) => $documents{$_} } keys %documents;
+            my $new = $method eq 'textDocument/rename' ? $p->{newName} : undef;
+            my $renamed = eval { rename_predicate($file, \%open, [$line, $position], undef, undef, $new) } || { error => "$@" };
+            if (defined $renamed->{error}) {
+                $send->({ id => $message->{id}, error => { code => -32803, message => "Cannot rename: $renamed->{error}" } });
+                next;
+            }
+            if (!defined $new) {
+                my $name = substr $lines->[$line], $renamed->{start}, $renamed->{end} - $renamed->{start};
+                $result = { range => range($lines, $line, $renamed->{start}, $line, $renamed->{end}), placeholder => $name };
+            }
+            else {
+                my %uri = map { file_of($_) => $_ } keys %documents;
+                my %changes;
+                push @{ $changes{ $uri{ $_->{file} } || uri_of($_->{file}) } },
+                    { range => range(@$_{qw(lines line start line end)}), newText => $renamed->{new} } for @{ $renamed->{edits} };
+                $result = { changes => \%changes };
+                my $text = rename_message($renamed, project($file));
+                $send->({ method => 'window/showMessage', params => { type => 2, message => $text } }) if defined $text;
+            }
+        }
         elsif ($method eq 'textDocument/completion' && $p->{position}) {
             my $lines = lines($documents{$uri});
             my ($file, $line, $position) = place($lines, $uri, $p->{position});
@@ -1553,9 +1902,28 @@ unless (caller) {
             }
             exit 0;
         }
+        if (@ARGV == 4 && $ARGV[0] eq '--rename' && $ARGV[1] =~ m{^(.+?)(//?)(\d+)$}s) {
+            my ($name, $arity) = ($1, $3 + ($2 eq '//' ? 2 : 0));
+            require Cwd;
+            my $file = Cwd::abs_path($ARGV[3]);
+            die "Cannot open $ARGV[3]\n" if !defined $file || !-f $file;
+            my $new = $ARGV[2];
+            utf8::decode($_) for $name, $new;
+            binmode $_, ':utf8' for *STDOUT, *STDERR;
+            my $result = rename_predicate($file, {}, undef, $name, $arity, $new);
+            if (defined $result->{error}) { print STDERR "Cannot rename: $result->{error}\n"; exit 1 }
+            for (@{ $result->{edits} }) {
+                my $path = $_->{file};
+                utf8::decode($path);
+                printf "%s:%d:%d-%d: %s\n", $path, $_->{line} + 1, $_->{start} + 1, $_->{end} + 1, $result->{new};
+            }
+            my $text = rename_message($result, project($file));
+            print STDERR "$text\n" if defined $text;
+            exit 0;
+        }
         my $option = @ARGV == 2 && $ARGV[0] =~ /^--(check|symbols)$/ ? $1 : '';
         shift @ARGV if $option;
-        die "Usage: prolog-indenter [--check | --symbols | --references NAME/ARITY] FILE.pl | --lsp\n" if @ARGV != 1;
+        die "Usage: prolog-indenter [--check | --symbols | --references NAME/ARITY | --rename NAME/ARITY NEW-NAME] FILE.pl | --lsp\n" if @ARGV != 1;
         open my $in, '<:raw', $ARGV[0] or die "Cannot open $ARGV[0]: $!\n";
         my $text = do { local $/; <$in> };
         $text = '' unless defined $text;

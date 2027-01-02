@@ -70,6 +70,7 @@ sub analyse {
                         main::import_directives(\$masked)];
     my $chr = $masked =~ /^\s*:-\s*(?:chr_constraint|constraints)\b/m;
     push @{ $result->{prefixes} }, $1 while $masked =~ /\batom_concat\s*\(\s*'?([a-z]\w{2,})'?\s*,/g;
+    while ($masked =~ /\batom_concat\s*\(\s*[A-Z_]\w*\s*,\s*('?)(\w{3,})'?\s*,/g) { push @{ $result->{suffixes} }, $2 if $1 || $2 !~ /^_?[A-Z]/ }
     my %goals = map { $_->[0] => $_ } grep { $_->[4] ne 'declaration' } main::occurrences(\$text, undef, $meta);
 
     my (%seen, @atoms, @stack);
@@ -260,6 +261,8 @@ sub dead_code {
         }
         for my $part (@{ $u->{parts} }) { for (keys %{ $file{$part}{roots} }) { $node{"$path\0$_"}{root} = 1 if $node{"$path\0$_"} } }
         my @prefixes = map { @{ $file{$_}{prefixes} } } @{ $u->{parts} };
+        my @suffixes = map { @{ $file{$_}{suffixes} || [] } } @{ $u->{parts} };
+        $u->{suffix} = @suffixes ? do { my $p = join '|', map { quotemeta } @suffixes; qr/(?:$p)$/ } : undef;
         $u->{prefix} = @prefixes ? do { my $p = join '|', map { quotemeta } @prefixes; qr/^(?:$p)/ } : undef;
     }
     for my $key (sort keys %node) {
@@ -268,7 +271,7 @@ sub dead_code {
         my ($name, $arity) = $n->{id} =~ m{^(.*)/(\d+)$}s;
         $n->{exported} = 1 if !defined $u->{module} || $u->{exports}{ $n->{id} };
         $n->{root} = 1 if $n->{exported} && $outside{$name};
-        $n->{root} = 1 if $u->{prefix} && $name =~ $u->{prefix};
+        $n->{root} = 1 if ($u->{prefix} && $name =~ $u->{prefix}) || ($u->{suffix} && $name =~ $u->{suffix});
         push @{ $by_id{ $n->{id} } }, $key;
         push @{ $by_name{$name} }, [$key, $arity, $n];
     }

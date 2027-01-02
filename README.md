@@ -79,6 +79,7 @@ Unicode symbols without ASCII version are kept, e.g., `⊇`. In the Terminal, `s
 * Go > **Named Symbol**: list the predicates and grammar rules of the document with their arity
 * **Show Symbol Help**: show the head of the first clause of a predicate, the comment directly above it and its position
 * **Find References to Selected Symbol**: list the calls and declarations of a predicate in all files of the project
+* **Rename Symbol**: rename a predicate in all files of the project
 * Completion of predicates with their arguments, and of the variables of the clause
 * While you edit, brackets, quotes and comments that are not closed, clauses without a full stop and variables that occur
   only once in a clause (singleton variables) are marked, as are calls of predicates that are neither defined nor imported, and
@@ -158,6 +159,14 @@ predicates with a `meta_predicate` declaration are found; terms that are only da
 has a predicate with the same name, its uses are left out if the import directives make this clear. Goals that are constructed at
 runtime are not found. In the Terminal: `scripts/prolog-indenter --references NAME/ARITY FILE.pl`
 
+**Rename Symbol** changes the clauses and calls of a predicate with this number of arguments, and its entries in export and import
+lists and in declarations such as `dynamic` or `block`. If other modules have a predicate with the same name, they are not
+changed. Renaming is refused for built-in and library predicates, operators and hooks such as `portray/1`, and if the new name is already
+used in one of the files. Names that do not start with a small letter have to be written in single quotes. Places where the
+name is only data, or is put together with `atom_concat/3`, are not changed, but are shown in a message: check
+them, as the predicate may be called there. Files ignored by git are not searched. In the Terminal, the changes are only listed:
+`scripts/prolog-indenter --rename NAME/ARITY NEW-NAME FILE.pl`
+
 **Completion** offers the predicates of the document, of the files it loads, of SICStus (from its manual) and of the
 rest of the project, in this order. Predicates of other files are taken from the file `tags`. In import and export lists,
 `Name/Arity` is inserted.
@@ -194,6 +203,10 @@ keywords and LaTeX commands (`\in` to `∈`). Since commit `0ba5b08`, the server
 * **Rename Symbol**: change an identifier, operation or definition in all these files. It is refused if the new name is
   already used or the meaning would change. Machines, prefixes and fields of records cannot be renamed. Names in
   strings (e.g., LTL formulas), traces and VisB files are not changed
+* Completion that depends on the position: the parameters, variables, constants, sets, operations and definitions that can
+  be used there, also those of included, seen and refined machines and of definition files; names after a prefix (`m.`), fields of records
+  (`r'`), names of machines after `SEES`, `INCLUDES` etc., and in a refinement the operations that are still missing.
+  This also works while the machine contains errors (since commit `d921a47`)
 * **Show Symbol Help**: type (determined by ProB), declaration and comment of an identifier, or an explanation of an
   operator or keyword
 * the symbols of the document, for the list in Go > Named Symbol
@@ -205,7 +218,8 @@ It needs Java 17 or newer and brings its own version of ProB.
 
 1. Build the server with `./gradlew shadowJar`; commit `cd58015` (31 December 2026) or newer is required, as older
    versions do not work reliably with BBEdit. For the features in the list above, commit `0ba5b08` (1 January 2027)
-   or newer is needed; finding references and renaming need commit `9c00cf9` or newer
+   or newer is needed; finding references and renaming need commit `9c00cf9` or newer, and the completion described
+   above commit `d921a47` or newer
 2. `make install-server JAR=path/to/b-language-server-all.jar` (on each computer)
 3. `make install` and relaunch BBEdit
 
